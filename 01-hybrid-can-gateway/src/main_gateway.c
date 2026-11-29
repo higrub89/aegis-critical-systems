@@ -92,7 +92,7 @@ int main(int argc, char **argv)
     int32_t           rt_active;
     int               shm_created;
     int               can_fd;
-    int               stop_local;
+    uint32_t          seen_reset_cnt;
     int               i;
 
     iface = "vcan0";
@@ -196,32 +196,64 @@ int main(int argc, char **argv)
     {
         struct timespec next_wakeup;
         (void)clock_gettime(CLOCK_MONOTONIC, &next_wakeup);
-        stop_local = 0;
-        while (g_stop_requested == 0 && g_state.mode != AEGIS_GW_SAFE_STATE)
+        seen_reset_cnt = (shm_bus != NULL)
+                             ? __atomic_load_n(&shm_bus->tc_reset_req, __ATOMIC_ACQUIRE)
+                             : 0U;
+        while (g_stop_requested == 0)
         {
             uint64_t total_ns;
 
-            (void)aegis_gw_run_loop(&g_state, can_fd, 1U, &stop_local);
+            if (g_state.mode != AEGIS_GW_SAFE_STATE)
+            {
+                (void)aegis_gw_poll_cycle(&g_state, can_fd);
+            }
+            else
+            {
+                g_state.cycles_executed += 1ULL;
+            }
 
             if (shm_bus != NULL)
             {
-                if (__atomic_load_n(&shm_bus->tc_safe_state_req, __ATOMIC_ACQUIRE) != 0U)
+                uint32_t cur_reset = __atomic_load_n(&shm_bus->tc_reset_req, __ATOMIC_ACQUIRE);
+                if (cur_reset != seen_reset_cnt)
+                {
+                    seen_reset_cnt = cur_reset;
+                    (void)aegis_gw_reset(&g_state);
+                    (void)__atomic_fetch_add(&shm_bus->tc_ack, 1U, __ATOMIC_RELEASE);
+                }
+                else if (__atomic_load_n(&shm_bus->tc_safe_state_req, __ATOMIC_ACQUIRE) != 0U
+                         && g_state.mode != AEGIS_GW_SAFE_STATE)
                 {
                     g_state.mode = AEGIS_GW_SAFE_STATE;
-                    g_state.last_dtc = AEGIS_DTC_AUTH_FAILURE;
-                    __atomic_fetch_add(&shm_bus->tc_ack, 1U, __ATOMIC_RELEASE);
+                    g_state.last_dtc = AEGIS_DTC_TC_SAFE_CMD;
+                    (void)__atomic_fetch_add(&shm_bus->tc_ack, 1U, __ATOMIC_RELEASE);
                 }
                 aegis_shm_publish(shm_bus,
                                   &g_state.last_telemetry,
                                   (uint16_t)g_state.mode,
                                   g_state.last_dtc,
                                   aegis_monotonic_ns());
+                /*
+                 * Exit only on a latched fault with no pending ground command.
+                 * The TM/TC daemon publishes reset++ BEFORE clearing the safe
+                 * latch, so observing safe_req==0 (acquire) guarantees that any
+                 * concurrent reset increment is visible on the re-read below.
+                 */
+                if (g_state.mode == AEGIS_GW_SAFE_STATE
+                    && __atomic_load_n(&shm_bus->tc_safe_state_req, __ATOMIC_ACQUIRE) == 0U
+                    && __atomic_load_n(&shm_bus->tc_reset_req, __ATOMIC_ACQUIRE)
+                           == seen_reset_cnt)
+                {
+                    break;
+                }
+            }
+            else if (g_state.mode == AEGIS_GW_SAFE_STATE)
+            {
+                break;
             }
 
             if (max_cycles != 0U && g_state.cycles_executed >= max_cycles)
                 break;
-            if (g_stop_requested != 0)
-                stop_local = 1;
 
             total_ns = (uint64_t)next_wakeup.tv_nsec + cfg.period_ns;
             next_wakeup.tv_sec += (time_t)(total_ns / 1000000000ULL);
@@ -229,6 +261,9 @@ int main(int argc, char **argv)
             (void)clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_wakeup, NULL);
         }
     }
+
+    aegis_gw_scrub_keys(&g_state);
+    aegis_zeroize(&cfg, sizeof(cfg));
 
     if (shm_bus != NULL)
     {

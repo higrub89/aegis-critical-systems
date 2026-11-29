@@ -41,6 +41,8 @@ extern "C" {
 #define AEGIS_DTC_PAYLOAD_BOUNDS  0x0102U
 #define AEGIS_DTC_AUTH_FAILURE    0x0104U
 #define AEGIS_DTC_REPLAY_ATTACK   0x0106U
+#define AEGIS_DTC_WCET_OVERRUN    0x0107U
+#define AEGIS_DTC_TC_SAFE_CMD     0x0108U
 
 /*
  * @req SRS-GW-001
@@ -91,10 +93,11 @@ typedef struct s_aegis_telemetry_data
 AEGIS_STATIC_ASSERT(sizeof(t_aegis_telemetry_data) == 12U,
                     "ABI size mismatch: t_aegis_telemetry_data must be 12 bytes");
 
-int aegis_frame_ctx_init(t_aegis_frame_ctx *ctx);
-int aegis_frame_validate_bounds(t_aegis_frame_ctx *ctx);
-int aegis_frame_verify_hmac_consttime(t_aegis_frame_ctx *ctx,
-                                      const uint8_t expected_tag[AEGIS_HMAC_TAG_LEN]);
+int  aegis_frame_ctx_init(t_aegis_frame_ctx *ctx);
+int  aegis_frame_validate_bounds(t_aegis_frame_ctx *ctx);
+int  aegis_frame_verify_hmac_consttime(t_aegis_frame_ctx *ctx,
+                                       const uint8_t expected_tag[AEGIS_HMAC_TAG_LEN]);
+void aegis_zeroize(void *ptr, size_t len);
 
 /* Rust no_std FFI entry points (libaegis_parser.a) */
 int32_t aegis_rust_process_frame(t_aegis_frame_ctx *ctx,

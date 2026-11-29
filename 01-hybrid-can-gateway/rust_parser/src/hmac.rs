@@ -187,20 +187,32 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut inner = Sha256::new();
     inner.update(&ipad);
     inner.update(msg);
-    let inner_digest = inner.finalize();
+    let mut inner_digest = inner.finalize();
 
     let mut outer = Sha256::new();
     outer.update(&opad);
     outer.update(&inner_digest);
-    outer.finalize()
+    let mac = outer.finalize();
+
+    // RTCA DO-326A ephemeral stack key schedule & intermediate digest scrubbing
+    key_block.fill(0);
+    core::hint::black_box(&key_block);
+    ipad.fill(0);
+    core::hint::black_box(&ipad);
+    opad.fill(0);
+    core::hint::black_box(&opad);
+    inner_digest.fill(0);
+    core::hint::black_box(&inner_digest);
+
+    mac
 }
 
-/// Constant-time 32-byte tag equality check (zero branching on secret bytes).
+/// Constant-time 32-byte tag equality check shielded with `black_box` against LLVM `memcmp` folding.
 #[must_use]
 pub fn constant_time_eq_32(lhs: &[u8; 32], rhs: &[u8; 32]) -> bool {
     let mut diff: u8 = 0;
     for (&a_byte, &b_byte) in lhs.iter().zip(rhs.iter()) {
-        diff |= a_byte ^ b_byte;
+        diff = core::hint::black_box(diff | (a_byte ^ b_byte));
     }
-    diff == 0
+    core::hint::black_box(diff) == 0
 }

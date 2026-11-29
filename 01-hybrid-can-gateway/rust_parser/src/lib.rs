@@ -33,7 +33,7 @@ fn aegis_panic_handler(_info: &core::panic::PanicInfo<'_>) -> ! {
 /// `-EACCES` (`-13`).
 ///
 /// # Safety
-/// - `ctx_ptr` must be valid, non-null, 64-byte aligned, and exclusively accessible for the duration of the call.
+/// - `ctx_ptr` must be non-null and point to at least `size_of::<AegisFrameCtx>()` writable bytes.
 /// - `key_ptr` must point to at least `key_len` readable bytes.
 /// - `out_telemetry` must be valid, non-null, and properly aligned for `AegisTelemetryData`.
 #[allow(unsafe_code)]
@@ -44,16 +44,25 @@ pub unsafe extern "C" fn aegis_rust_process_frame(
     key_len: usize,
     out_telemetry: *mut AegisTelemetryData,
 ) -> i32 {
-    if ctx_ptr.is_null() || key_ptr.is_null() || out_telemetry.is_null() || key_len == 0 {
+    if ctx_ptr.is_null()
+        || key_ptr.is_null()
+        || out_telemetry.is_null()
+        || key_len == 0
+        || key_len > 4096
+    {
         return -22; // -EINVAL
     }
 
     if !(ctx_ptr as usize).is_multiple_of(64) {
-        // SAFETY: `ctx_ptr` was checked non-null above; alignment failed so we only set fault metadata if aligned to u64.
-        if (ctx_ptr as usize).is_multiple_of(core::mem::align_of::<u64>()) {
-            let unaligned_ctx = unsafe { &mut *ctx_ptr };
-            unaligned_ctx.status_flags |= AEGIS_STATUS_FAULT_ACTIVE;
-            unaligned_ctx.dtc_code = AEGIS_DTC_ABI_ALIGNMENT;
+        // SAFETY: `ctx_ptr` is non-null and backed by caller memory; using `addr_of_mut!` +
+        // `read_unaligned`/`write_unaligned` avoids constructing a misaligned `&mut AegisFrameCtx`
+        // reference (which would be immediate Rust UB on `#[repr(C, align(64))]`).
+        unsafe {
+            let flags_ptr = core::ptr::addr_of_mut!((*ctx_ptr).status_flags);
+            let dtc_ptr = core::ptr::addr_of_mut!((*ctx_ptr).dtc_code);
+            let prev_flags = flags_ptr.read_unaligned();
+            flags_ptr.write_unaligned(prev_flags | AEGIS_STATUS_FAULT_ACTIVE);
+            dtc_ptr.write_unaligned(AEGIS_DTC_ABI_ALIGNMENT);
         }
         return -14; // -EFAULT
     }

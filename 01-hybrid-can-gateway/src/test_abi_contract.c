@@ -71,10 +71,56 @@ static int test_hmac_verification(void)
     return (0);
 }
 
+static int test_misaligned_ctx_guard(void)
+{
+    _Alignas(AEGIS_CACHELINE_SIZE) unsigned char arena[AEGIS_ABI_CTX_SIZE * 2U];
+    uint16_t                                     flags;
+    uint16_t                                     dtc;
+    unsigned char                               *base;
+
+    (void)memset(arena, 0, sizeof(arena));
+    base = arena + 8U;
+    if (aegis_frame_ctx_init((t_aegis_frame_ctx *)(void *)base) != EFAULT)
+        return (1);
+    (void)memcpy(&flags, base + offsetof(t_aegis_frame_ctx, status_flags), sizeof(flags));
+    (void)memcpy(&dtc, base + offsetof(t_aegis_frame_ctx, dtc_code), sizeof(dtc));
+    if (flags != AEGIS_STATUS_FAULT_ACTIVE || dtc != AEGIS_DTC_ABI_ALIGNMENT)
+        return (2);
+    return (0);
+}
+
+static int test_zeroize(void)
+{
+    uint8_t secret[32];
+    size_t  i;
+
+    (void)memset(secret, 0xA5, sizeof(secret));
+    aegis_zeroize(secret, sizeof(secret));
+    aegis_zeroize(NULL, 4U);
+    for (i = 0U; i < sizeof(secret); ++i)
+    {
+        if (secret[i] != 0U)
+            return (1);
+    }
+    return (0);
+}
+
 int main(void)
 {
     int rc;
 
+    rc = test_misaligned_ctx_guard();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_misaligned_ctx_guard: %d\n", rc);
+        return (1);
+    }
+    rc = test_zeroize();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_zeroize: %d\n", rc);
+        return (1);
+    }
     rc = test_init_and_size();
     if (rc != 0)
     {

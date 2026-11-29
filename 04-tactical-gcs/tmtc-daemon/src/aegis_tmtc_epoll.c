@@ -274,6 +274,32 @@ static int send_packet_nonblock(int fd, const uint8_t *buf, size_t len)
     return (sent_total == len ? 0 : -1);
 }
 
+static size_t resync_magic_offset(const uint8_t *buf, size_t len)
+{
+    static const uint8_t magic_le[4] = {0x01U, 0x50U, 0x61U, 0xAEU};
+    size_t               offset;
+    size_t               k;
+
+    for (offset = 1U; offset < len; ++offset)
+    {
+        size_t avail = len - offset;
+        size_t cmp_len = (avail < 4U) ? avail : 4U;
+        int    matched = 1;
+
+        for (k = 0U; k < cmp_len; ++k)
+        {
+            if (buf[offset + k] != magic_le[k])
+            {
+                matched = 0;
+                break;
+            }
+        }
+        if (matched != 0)
+            return (offset);
+    }
+    return (len);
+}
+
 static void process_client_rx(int                   epoll_fd,
                               int                   fd,
                               int                  *client_fds,
@@ -317,20 +343,44 @@ static void process_client_rx(int                   epoll_fd,
         if (rx_slots[slot_idx].len == AEGIS_TMTC_PKT_SIZE)
         {
             t_aegis_tmtc_packet tc_pkt;
-            if (aegis_tmtc_decode_verify(rx_slots[slot_idx].buf, &tc_pkt) == 0)
+            int                 dec_rc;
+
+            dec_rc = aegis_tmtc_decode_verify(rx_slots[slot_idx].buf, &tc_pkt);
+            if (dec_rc == 0)
             {
                 if (out_tc_received != NULL)
                     *out_tc_received += 1U;
                 if (out_last_tc_type != NULL)
                     *out_last_tc_type = tc_pkt.msg_type;
                 if (tc_pkt.msg_type == (uint8_t)AEGIS_MSG_TC_SAFE_STATE)
+                {
                     __atomic_store_n(&shm->tc_safe_state_req, 1U, __ATOMIC_RELEASE);
+                }
+                else if (tc_pkt.msg_type == (uint8_t)AEGIS_MSG_TC_RESET)
+                {
+                    /* Order matters: publish reset++ before clearing the latch */
+                    (void)__atomic_fetch_add(&shm->tc_reset_req, 1U, __ATOMIC_RELEASE);
+                    __atomic_store_n(&shm->tc_safe_state_req, 0U, __ATOMIC_RELEASE);
+                }
+                rx_slots[slot_idx].len = 0U;
             }
-            else if (out_crc_errors != NULL)
+            else
             {
-                *out_crc_errors += 1U;
+                if (out_crc_errors != NULL)
+                    *out_crc_errors += 1U;
+                if (dec_rc == EPROTO)
+                {
+                    size_t shift = resync_magic_offset(rx_slots[slot_idx].buf, AEGIS_TMTC_PKT_SIZE);
+                    size_t rem = AEGIS_TMTC_PKT_SIZE - shift;
+                    if (rem > 0U)
+                        (void)memmove(rx_slots[slot_idx].buf, rx_slots[slot_idx].buf + shift, rem);
+                    rx_slots[slot_idx].len = rem;
+                }
+                else
+                {
+                    rx_slots[slot_idx].len = 0U;
+                }
             }
-            rx_slots[slot_idx].len = 0U;
         }
     }
 }
@@ -383,21 +433,29 @@ int aegis_tmtc_epoll_poll_ex(int                   epoll_fd,
                 register_client_slot(epoll_fd, cfd, client_fds, rx_slots, max_clients);
             }
         }
-        else if ((events[idx].events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0U)
+        else
         {
-            remove_client_slot(epoll_fd, fd, client_fds, rx_slots, max_clients);
-        }
-        else if ((events[idx].events & EPOLLIN) != 0U)
-        {
-            process_client_rx(epoll_fd,
-                              fd,
-                              client_fds,
-                              rx_slots,
-                              max_clients,
-                              shm,
-                              out_tc_received,
-                              out_last_tc_type,
-                              out_crc_errors);
+            /*
+             * Drain EPOLLIN prior to EPOLLRDHUP/EPOLLHUP teardown so coalesced
+             * emergency telecommands (TC_SAFE_STATE + TCP FIN) are never lost.
+             */
+            if ((events[idx].events & EPOLLIN) != 0U)
+            {
+                process_client_rx(epoll_fd,
+                                  fd,
+                                  client_fds,
+                                  rx_slots,
+                                  max_clients,
+                                  shm,
+                                  out_tc_received,
+                                  out_last_tc_type,
+                                  out_crc_errors);
+            }
+            if ((events[idx].events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0U
+                && find_client_slot(client_fds, max_clients, fd) < max_clients)
+            {
+                remove_client_slot(epoll_fd, fd, client_fds, rx_slots, max_clients);
+            }
         }
     }
 

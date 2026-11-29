@@ -261,17 +261,91 @@ int aegis_gw_step_frame(t_aegis_gw_state         *state,
     return (-ffi_rc);
 }
 
+int aegis_gw_reset(t_aegis_gw_state *state)
+{
+    if (state == NULL)
+        return (EINVAL);
+    /*
+     * DO-326A invariant: preserve has_rx_seq and last_valid_seq across
+     * SAFE_STATE recovery so captured pre-reset CAN-FD frames cannot be replayed.
+     */
+    state->mode = AEGIS_GW_OPERATIONAL;
+    state->consec_auth_failures = 0U;
+    state->last_dtc = AEGIS_DTC_NONE;
+    return (0);
+}
+
+void aegis_gw_scrub_keys(t_aegis_gw_state *state)
+{
+    if (state == NULL)
+        return;
+    aegis_zeroize(state->config.hmac_key, sizeof(state->config.hmac_key));
+    aegis_zeroize(state->frame_ctx.hmac_tag, sizeof(state->frame_ctx.hmac_tag));
+    state->config.hmac_key_len = 0U;
+}
+
+/*
+ * @req SRS-GW-008
+ * @fault DTC-0x107
+ * @hazard MIL-882E-CAT-I
+ */
+int aegis_gw_poll_cycle(t_aegis_gw_state *state, int can_fd)
+{
+    struct canfd_frame rx_frame;
+    ssize_t            nbytes;
+    uint64_t           t_start;
+    uint64_t           t_elapsed;
+    uint32_t           frames_this_tick;
+
+    if (state == NULL || can_fd < 0)
+        return (EINVAL);
+    if (state->mode == AEGIS_GW_SAFE_STATE)
+        return (0);
+
+    t_start = aegis_monotonic_ns();
+    frames_this_tick = 0U;
+
+    while (frames_this_tick < AEGIS_MAX_FRAMES_PER_TICK)
+    {
+        nbytes = read(can_fd, &rx_frame, sizeof(rx_frame));
+        if (nbytes == (ssize_t)sizeof(rx_frame))
+        {
+            frames_this_tick += 1U;
+            (void)aegis_gw_step_frame(state, &rx_frame, t_start);
+            if (state->mode == AEGIS_GW_SAFE_STATE)
+                break;
+        }
+        else
+        {
+            if (nbytes < 0 && errno == EINTR)
+                continue;
+            break;
+        }
+    }
+
+    if (frames_this_tick >= AEGIS_MAX_FRAMES_PER_TICK && state->mode != AEGIS_GW_SAFE_STATE)
+    {
+        state->babbling_drops += 1ULL;
+        state->last_dtc = AEGIS_DTC_WCET_OVERRUN;
+    }
+
+    t_elapsed = aegis_monotonic_ns() - t_start;
+    if (t_elapsed > state->max_step_latency_ns)
+        state->max_step_latency_ns = t_elapsed;
+    if (state->config.period_ns > 0ULL && t_elapsed > state->config.period_ns)
+        state->wcet_overruns += 1ULL;
+    state->cycles_executed += 1ULL;
+    return (0);
+}
+
 int aegis_gw_run_loop(t_aegis_gw_state *state,
                       int               can_fd,
                       uint32_t          max_cycles,
                       volatile int     *stop_flag)
 {
-    struct timespec    next_wakeup;
-    struct canfd_frame rx_frame;
-    ssize_t            nbytes;
-    uint64_t           t_start;
-    uint64_t           t_elapsed;
-    uint32_t           cycle;
+    struct timespec next_wakeup;
+    uint32_t        cycle;
+    int             rc;
 
     if (state == NULL || can_fd < 0)
         return (EINVAL);
@@ -286,28 +360,9 @@ int aegis_gw_run_loop(t_aegis_gw_state *state,
         if (state->mode == AEGIS_GW_SAFE_STATE)
             break;
 
-        t_start = aegis_monotonic_ns();
-        for (;;)
-        {
-            nbytes = read(can_fd, &rx_frame, sizeof(rx_frame));
-            if (nbytes == (ssize_t)sizeof(rx_frame))
-            {
-                (void)aegis_gw_step_frame(state, &rx_frame, t_start);
-                if (state->mode == AEGIS_GW_SAFE_STATE)
-                    break;
-            }
-            else
-            {
-                if (nbytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
-                    break;
-                break;
-            }
-        }
-
-        t_elapsed = aegis_monotonic_ns() - t_start;
-        if (t_elapsed > state->max_step_latency_ns)
-            state->max_step_latency_ns = t_elapsed;
-        state->cycles_executed += 1ULL;
+        rc = aegis_gw_poll_cycle(state, can_fd);
+        if (rc != 0)
+            return (rc);
         cycle += 1U;
 
         if (max_cycles != 0U && cycle >= max_cycles)

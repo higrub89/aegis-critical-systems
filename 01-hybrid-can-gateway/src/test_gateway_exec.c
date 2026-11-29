@@ -242,10 +242,126 @@ static int test_gateway_negative_contracts(void)
     return (0);
 }
 
+static int test_babbling_idiot_quota(void)
+{
+    _Alignas(AEGIS_CACHELINE_SIZE) static t_aegis_gw_state state;
+    const uint8_t      key[] = "AEGIS_HV_BMS_SHARED_SECRET_2026";
+    t_aegis_gw_config  cfg;
+    struct canfd_frame frame;
+    int                sv[2];
+    int                flags;
+    uint32_t           seq;
+    int                rc;
+
+    (void)memset(&cfg, 0, sizeof(cfg));
+    cfg.period_ns = 1000000ULL;
+    cfg.hmac_key_len = sizeof(key) - 1U;
+    (void)memcpy(cfg.hmac_key, key, cfg.hmac_key_len);
+    if (aegis_gw_init(&state, &cfg) != 0)
+        return (1);
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) != 0)
+        return (2);
+    flags = fcntl(sv[0], F_GETFL, 0);
+    if (flags < 0 || fcntl(sv[0], F_SETFL, flags | O_NONBLOCK) < 0)
+    {
+        (void)close(sv[0]);
+        (void)close(sv[1]);
+        return (3);
+    }
+
+    rc = 0;
+    for (seq = 1U; seq <= AEGIS_MAX_FRAMES_PER_TICK + 4U; ++seq)
+    {
+        if (build_wire_frame(&frame, key, cfg.hmac_key_len, seq, 400000U + seq) != 0
+            || write(sv[1], &frame, sizeof(frame)) != (ssize_t)sizeof(frame))
+        {
+            rc = 4;
+            break;
+        }
+    }
+    if (rc == 0 && aegis_gw_poll_cycle(&state, sv[0]) != 0)
+        rc = 5;
+    if (rc == 0
+        && (state.frames_ok != AEGIS_MAX_FRAMES_PER_TICK || state.babbling_drops != 1ULL
+            || state.last_dtc != AEGIS_DTC_WCET_OVERRUN))
+        rc = 6;
+    if (rc == 0 && aegis_gw_poll_cycle(&state, sv[0]) != 0)
+        rc = 7;
+    if (rc == 0
+        && (state.frames_ok != AEGIS_MAX_FRAMES_PER_TICK + 4U || state.babbling_drops != 1ULL
+            || state.cycles_executed != 2ULL))
+        rc = 8;
+    if (rc == 0 && (aegis_gw_poll_cycle(NULL, sv[0]) != EINVAL
+                    || aegis_gw_poll_cycle(&state, -1) != EINVAL))
+        rc = 9;
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+    return (rc);
+}
+
+static int test_reset_preserves_antireplay_and_scrub(void)
+{
+    _Alignas(AEGIS_CACHELINE_SIZE) static t_aegis_gw_state state;
+    const uint8_t      key[] = "AEGIS_HV_BMS_SHARED_SECRET_2026";
+    t_aegis_gw_config  cfg;
+    struct canfd_frame frame;
+    size_t             i;
+
+    (void)memset(&cfg, 0, sizeof(cfg));
+    cfg.period_ns = 100000ULL;
+    cfg.hmac_key_len = sizeof(key) - 1U;
+    (void)memcpy(cfg.hmac_key, key, cfg.hmac_key_len);
+    if (aegis_gw_init(&state, &cfg) != 0)
+        return (1);
+    if (build_wire_frame(&frame, key, cfg.hmac_key_len, 50U, 401000U) != 0)
+        return (2);
+    if (aegis_gw_step_frame(&state, &frame, 1ULL) != 0)
+        return (3);
+    for (i = 0U; i < 3U; ++i)
+        (void)aegis_gw_step_frame(&state, &frame, 2ULL);
+    if (state.mode != AEGIS_GW_SAFE_STATE)
+        return (4);
+
+    if (aegis_gw_reset(NULL) != EINVAL || aegis_gw_reset(&state) != 0)
+        return (5);
+    if (state.mode != AEGIS_GW_OPERATIONAL || state.consec_auth_failures != 0U)
+        return (6);
+    /* Captured pre-reset frame must STILL be rejected after recovery */
+    if (aegis_gw_step_frame(&state, &frame, 3ULL) != EALREADY)
+        return (7);
+    if (build_wire_frame(&frame, key, cfg.hmac_key_len, 51U, 402000U) != 0)
+        return (8);
+    if (aegis_gw_step_frame(&state, &frame, 4ULL) != 0)
+        return (9);
+
+    aegis_gw_scrub_keys(NULL);
+    aegis_gw_scrub_keys(&state);
+    if (state.config.hmac_key_len != 0U)
+        return (10);
+    for (i = 0U; i < AEGIS_KEY_MAX_LEN; ++i)
+    {
+        if (state.config.hmac_key[i] != 0U)
+            return (11);
+    }
+    return (0);
+}
+
 int main(void)
 {
     int rc;
 
+    rc = test_babbling_idiot_quota();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_babbling_idiot_quota: %d\n", rc);
+        return (1);
+    }
+    rc = test_reset_preserves_antireplay_and_scrub();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_reset_preserves_antireplay_and_scrub: %d\n", rc);
+        return (1);
+    }
     rc = test_can_filter_contract();
     if (rc != 0)
     {

@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static int test_crc32c_standard_vector(void)
@@ -379,10 +380,199 @@ static int test_epoll_tcp_fragmentation_and_crc_reject(void)
     return (0);
 }
 
+static void settle_5ms(void)
+{
+    struct timespec req;
+
+    req.tv_sec = 0;
+    req.tv_nsec = 5000000L;
+    (void)nanosleep(&req, NULL);
+}
+
+typedef struct s_tmtc_fixture
+{
+    char                 shm_name[64];
+    t_aegis_tmtc_shm    *shm;
+    int                  listen_fd;
+    int                  epoll_fd;
+    int                  client_sock;
+    int                  client_fds[AEGIS_TMTC_MAX_CLIENTS];
+    t_aegis_tmtc_rx_slot rx_slots[AEGIS_TMTC_MAX_CLIENTS];
+    uint32_t             seq;
+    uint32_t             tc_count;
+    uint32_t             crc_errors;
+    uint8_t              last_tc;
+} t_tmtc_fixture;
+
+static void fixture_teardown(t_tmtc_fixture *fx)
+{
+    size_t i;
+
+    if (fx->client_sock >= 0)
+        (void)close(fx->client_sock);
+    for (i = 0U; i < AEGIS_TMTC_MAX_CLIENTS; ++i)
+    {
+        if (fx->client_fds[i] >= 0)
+            (void)close(fx->client_fds[i]);
+    }
+    if (fx->epoll_fd >= 0)
+        (void)close(fx->epoll_fd);
+    if (fx->listen_fd >= 0)
+        (void)close(fx->listen_fd);
+    if (fx->shm != NULL)
+        (void)munmap(fx->shm, sizeof(t_aegis_tmtc_shm));
+    (void)shm_unlink(fx->shm_name);
+}
+
+static int fixture_setup(t_tmtc_fixture *fx, const char *tag)
+{
+    struct epoll_event ev;
+    struct sockaddr_in dst;
+    uint16_t           port;
+    int                fd;
+    size_t             i;
+    void              *mapped;
+
+    (void)memset(fx, 0, sizeof(*fx));
+    fx->listen_fd = -1;
+    fx->epoll_fd = -1;
+    fx->client_sock = -1;
+    for (i = 0U; i < AEGIS_TMTC_MAX_CLIENTS; ++i)
+        fx->client_fds[i] = -1;
+    (void)snprintf(fx->shm_name, sizeof(fx->shm_name), "/aegis_tmtc_%s_%ld", tag, (long)getpid());
+    fd = shm_open(fx->shm_name, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+    if (fd < 0)
+        return (1);
+    if (ftruncate(fd, (off_t)sizeof(t_aegis_tmtc_shm)) != 0)
+    {
+        (void)close(fd);
+        return (2);
+    }
+    mapped = mmap(NULL, sizeof(t_aegis_tmtc_shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    (void)close(fd);
+    if (mapped == MAP_FAILED)
+        return (3);
+    fx->shm = (t_aegis_tmtc_shm *)mapped;
+    (void)memset(fx->shm, 0, sizeof(t_aegis_tmtc_shm));
+
+    port = 0U;
+    fx->listen_fd = aegis_tmtc_server_open_tcp(0U, &port);
+    fx->epoll_fd = epoll_create1(0);
+    if (fx->listen_fd < 0 || fx->epoll_fd < 0)
+        return (4);
+    (void)memset(&ev, 0, sizeof(ev));
+    ev.events = EPOLLIN;
+    ev.data.fd = fx->listen_fd;
+    if (epoll_ctl(fx->epoll_fd, EPOLL_CTL_ADD, fx->listen_fd, &ev) != 0)
+        return (5);
+    fx->client_sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (fx->client_sock < 0)
+        return (6);
+    (void)memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(port);
+    if (connect(fx->client_sock, (struct sockaddr *)&dst, sizeof(dst)) != 0)
+        return (7);
+    return (0);
+}
+
+static int fixture_poll(t_tmtc_fixture *fx)
+{
+    return (aegis_tmtc_epoll_poll_ex(fx->epoll_fd,
+                                     fx->listen_fd,
+                                     fx->client_fds,
+                                     fx->rx_slots,
+                                     AEGIS_TMTC_MAX_CLIENTS,
+                                     fx->shm,
+                                     &fx->seq,
+                                     &fx->tc_count,
+                                     &fx->last_tc,
+                                     &fx->crc_errors,
+                                     20));
+}
+
+/* Coalesced TC_SAFE_STATE + FIN must be drained before EPOLLRDHUP teardown */
+static int test_epoll_rdhup_drains_pending_tc(void)
+{
+    t_tmtc_fixture         fx;
+    t_aegis_telemetry_data tel;
+    uint8_t                tc_buf[AEGIS_TMTC_PKT_SIZE];
+    int                    rc;
+
+    rc = fixture_setup(&fx, "rdhup");
+    if (rc == 0 && fixture_poll(&fx) != 0)
+        rc = 10;
+    (void)memset(&tel, 0, sizeof(tel));
+    if (rc == 0 && aegis_tmtc_encode(tc_buf, (uint8_t)AEGIS_MSG_TC_SAFE_STATE, 1U, 1U, &tel) != 0)
+        rc = 11;
+    if (rc == 0 && send(fx.client_sock, tc_buf, sizeof(tc_buf), 0) != (ssize_t)sizeof(tc_buf))
+        rc = 12;
+    if (rc == 0 && shutdown(fx.client_sock, SHUT_WR) != 0)
+        rc = 13;
+    if (rc == 0)
+        settle_5ms();
+    if (rc == 0 && fixture_poll(&fx) != 0)
+        rc = 14;
+    if (rc == 0
+        && (fx.tc_count != 1U
+            || __atomic_load_n(&fx.shm->tc_safe_state_req, __ATOMIC_ACQUIRE) != 1U))
+        rc = 15;
+    fixture_teardown(&fx);
+    return (rc);
+}
+
+/* Garbage prefix must trigger magic resync; following TC_RESET must clear latch */
+static int test_epoll_magic_resync_and_tc_reset(void)
+{
+    t_tmtc_fixture         fx;
+    t_aegis_telemetry_data tel;
+    uint8_t                wire[3U + AEGIS_TMTC_PKT_SIZE];
+    int                    rc;
+
+    rc = fixture_setup(&fx, "resync");
+    if (rc == 0 && fixture_poll(&fx) != 0)
+        rc = 20;
+    if (rc == 0)
+        __atomic_store_n(&fx.shm->tc_safe_state_req, 1U, __ATOMIC_RELEASE);
+    (void)memset(&tel, 0, sizeof(tel));
+    wire[0] = 0xFFU;
+    wire[1] = 0xEEU;
+    wire[2] = 0xDDU;
+    if (rc == 0 && aegis_tmtc_encode(&wire[3], (uint8_t)AEGIS_MSG_TC_RESET, 7U, 9U, &tel) != 0)
+        rc = 21;
+    if (rc == 0 && send(fx.client_sock, wire, sizeof(wire), 0) != (ssize_t)sizeof(wire))
+        rc = 22;
+    if (rc == 0)
+        settle_5ms();
+    if (rc == 0 && fixture_poll(&fx) != 0)
+        rc = 23;
+    if (rc == 0
+        && (fx.crc_errors != 1U || fx.tc_count != 1U
+            || fx.last_tc != (uint8_t)AEGIS_MSG_TC_RESET
+            || __atomic_load_n(&fx.shm->tc_reset_req, __ATOMIC_ACQUIRE) != 1U
+            || __atomic_load_n(&fx.shm->tc_safe_state_req, __ATOMIC_ACQUIRE) != 0U))
+        rc = 24;
+    fixture_teardown(&fx);
+    return (rc);
+}
+
 int main(void)
 {
     int rc;
 
+    rc = test_epoll_rdhup_drains_pending_tc();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_epoll_rdhup_drains_pending_tc: %d\n", rc);
+        return (1);
+    }
+    rc = test_epoll_magic_resync_and_tc_reset();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_epoll_magic_resync_and_tc_reset: %d\n", rc);
+        return (1);
+    }
     rc = test_crc32c_standard_vector();
     if (rc != 0)
     {

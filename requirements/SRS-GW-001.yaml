@@ -97,3 +97,17 @@ requirements:
     isolation_action: >
       Drop replayed CAN-FD frame with EALREADY, record DTC-0x106, and latch
       AEGIS_GW_SAFE_STATE on repeated replay attacks.
+
+  - id: SRS-GW-008
+    title: Bounded Per-Tick CAN-FD Ingestion Quota and WCET Overrun Monitor
+    dal: DAL-A
+    hazard: MIL-882E-CAT-I
+    fault: DTC-0x107
+    description: >
+      Each 1 kHz cyclic executive tick shall process at most
+      AEGIS_MAX_FRAMES_PER_TICK (16) CAN-FD frames so that a babbling-idiot
+      bus node cannot starve the scheduler, and shall count every tick whose
+      measured execution time exceeds the configured period.
+    isolation_action: >
+      Defer excess frames to the next tick, increment babbling_drops and
+      wcet_overruns counters, and record DTC-0x107 in gateway status.

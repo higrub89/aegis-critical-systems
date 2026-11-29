@@ -19,6 +19,7 @@ extern "C" {
 #define AEGIS_TELEMETRY_LEN        12U
 #define AEGIS_DEFAULT_PERIOD_NS    1000000ULL /* 1 kHz cyclic executive */
 #define AEGIS_MAX_CONSEC_AUTH_FAIL 3U
+#define AEGIS_MAX_FRAMES_PER_TICK  16U        /* Babbling-idiot CAN-FD WCET quota */
 #define AEGIS_KEY_MAX_LEN          64U
 #define AEGIS_DTC_RT_LOCK_FAIL     0x0105U
 
@@ -47,6 +48,8 @@ typedef struct s_aegis_gw_state
     uint64_t                                              frames_ok;
     uint64_t                                              frames_rejected;
     uint64_t                                              max_step_latency_ns;
+    uint64_t                                              wcet_overruns;
+    uint64_t                                              babbling_drops;
     uint32_t                                              consec_auth_failures;
     uint32_t                                              last_valid_seq;
     t_aegis_gw_mode                                       mode;
@@ -64,10 +67,13 @@ int      aegis_rt_lock_and_pin(int32_t cpu_core, int32_t rt_prio, int32_t *out_r
 int      aegis_can_open_fd(const char *iface_name, int nonblocking);
 int      aegis_can_set_filter(int fd, uint32_t can_id, uint32_t can_mask);
 int      aegis_gw_init(t_aegis_gw_state *state, const t_aegis_gw_config *cfg);
+int      aegis_gw_reset(t_aegis_gw_state *state);
+void     aegis_gw_scrub_keys(t_aegis_gw_state *state);
 int      aegis_gw_check_antireplay(t_aegis_gw_state *state, uint32_t rx_seq);
 int      aegis_gw_step_frame(t_aegis_gw_state         *state,
                              const struct canfd_frame *rx_frame,
                              uint64_t                  now_ns);
+int      aegis_gw_poll_cycle(t_aegis_gw_state *state, int can_fd);
 int      aegis_gw_run_loop(t_aegis_gw_state *state,
                            int               can_fd,
                            uint32_t          max_cycles,

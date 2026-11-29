@@ -18,15 +18,30 @@
  */
 int aegis_frame_ctx_init(t_aegis_frame_ctx *ctx)
 {
-    uintptr_t addr;
+    uintptr_t      addr;
+    unsigned char *raw_bytes;
+    uint16_t       fault_flags;
+    uint16_t       fault_dtc;
 
     if (ctx == NULL)
         return (EINVAL);
     addr = (uintptr_t)ctx;
     if ((addr & (AEGIS_CACHELINE_SIZE - 1U)) != 0U)
     {
-        ctx->status_flags = AEGIS_STATUS_FAULT_ACTIVE;
-        ctx->dtc_code = AEGIS_DTC_ABI_ALIGNMENT;
+        /*
+         * ISO C17 6.3.2.3 compliance: never dereference a misaligned
+         * _Alignas(64) struct pointer directly; write fault metadata via
+         * unaligned-safe unsigned char byte offsets.
+         */
+        raw_bytes = (unsigned char *)addr;
+        fault_flags = AEGIS_STATUS_FAULT_ACTIVE;
+        fault_dtc = AEGIS_DTC_ABI_ALIGNMENT;
+        (void)memcpy(raw_bytes + offsetof(t_aegis_frame_ctx, status_flags),
+                     &fault_flags,
+                     sizeof(fault_flags));
+        (void)memcpy(raw_bytes + offsetof(t_aegis_frame_ctx, dtc_code),
+                     &fault_dtc,
+                     sizeof(fault_dtc));
         return (EFAULT);
     }
     (void)memset(ctx, 0, sizeof(t_aegis_frame_ctx));
@@ -63,8 +78,8 @@ int aegis_frame_verify_hmac_consttime(
     t_aegis_frame_ctx *ctx,
     const uint8_t expected_tag[AEGIS_HMAC_TAG_LEN])
 {
-    uint8_t diff;
-    size_t  i;
+    volatile uint8_t diff;
+    size_t           i;
 
     if (ctx == NULL)
         return (EINVAL);
@@ -73,7 +88,7 @@ int aegis_frame_verify_hmac_consttime(
     diff = 0U;
     for (i = 0U; i < AEGIS_HMAC_TAG_LEN; ++i)
     {
-        diff |= (uint8_t)(ctx->hmac_tag[i] ^ expected_tag[i]);
+        diff = (uint8_t)(diff | (uint8_t)(ctx->hmac_tag[i] ^ expected_tag[i]));
     }
     if (diff != 0U)
     {
@@ -83,4 +98,21 @@ int aegis_frame_verify_hmac_consttime(
     }
     ctx->status_flags |= AEGIS_STATUS_AUTH_OK;
     return (0);
+}
+
+void aegis_zeroize(void *ptr, size_t len)
+{
+    volatile unsigned char *vp;
+    size_t                  i;
+
+    if (ptr == NULL || len == 0U)
+        return;
+    vp = (volatile unsigned char *)ptr;
+    for (i = 0U; i < len; ++i)
+    {
+        vp[i] = 0U;
+    }
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : : "r"(ptr) : "memory");
+#endif
 }
