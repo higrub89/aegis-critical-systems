@@ -2,6 +2,15 @@
 
 All notable engineering milestones for **AEGIS Critical Systems** are documented in this file.
 
+## [1.1.0] - 2026-12-05
+
+### Security Hardening, Polling Quota & DO-330 Determinism
+- Hardened 128-byte cache-aligned FFI contract (`t_aegis_frame_ctx`) and zeroized ephemeral HMAC key buffers in `01-hybrid-can-gateway/rust_parser` (`1299af0`).
+- Added `SRS-GW-008` bounded polling quota (`aegis_gw_poll_cycle`) in `01-hybrid-can-gateway/src/aegis_rt_exec.c` and epoll SHM resynchronization in `04-tactical-gcs/tmtc-daemon/src/aegis_tmtc_epoll.c`, with expanded unit tests (`test_abi_contract.c`, `test_gateway_exec.c`, `test_tmtc_daemon.c`).
+- Tracked `Cargo.lock` in repository for deterministic DO-330 workspace builds (`45552d3`).
+- Updated `requirements/trace.lock` to **18/18 requirements across 20 source links** and verified `77.10%` (`1185/1537` lines) `gcov` production line coverage.
+- Synchronized package metadata to `1.1.0` across `Cargo.toml`, `Cargo.lock`, and `CMakeLists.txt`.
+
 ## [1.0.1] - 2026-11-23
 
 ### Maintenance & Release Alignment

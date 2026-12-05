@@ -218,8 +218,8 @@ The comparison executes in identical CPU cycle counts regardless of byte match p
 | **ELF Footprint Budget Gate** | Static `.text`/`.data`/`.bss` Limits | **`aegis_parser`: 4065 B `.text`, 0 B `.data`/`.bss`**; all subsystems within budget | **PASS** |
 | **HUMS Latency / WCET Gate** | Sub-Microsecond Edge Execution | **$p50 = 50\ \text{ns}$, $p99 = 69\ \text{ns}$** ($N = 10,000$; CI gate $\le 2/5\ \mu\text{s}$) | **PASS** |
 | **S1000D Issue 5.0 XML Validation** | XSD Schema & BREX Compliance | **5/5 XML Data Modules validated** via `xmllint --schema` + `verify_s1000d_brex` | **PASS** |
-| **DO-178C / DO-330 Traceability Lockfile** | Cryptographic Integrity | **17/17 requirements verified** across 19 source links (`trace.lock`) | **PASS** |
-| **Production Line Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **76.78%** (`1114/1451` production lines; CI gate $\ge 72\%$) | **PASS** |
+| **DO-178C / DO-330 Traceability Lockfile** | Cryptographic Integrity | **18/18 requirements verified** across 20 source links (`trace.lock`) | **PASS** |
+| **Production Line Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **77.10%** (`1185/1537` production lines; CI gate $\ge 72\%$) | **PASS** |
 | **Static Quality & Format Gate** | `rustfmt`, `clippy`, `javac -Werror`, Git | **0 warnings / 0 formatting diffs / clean index** | **PASS** |
 | **Live SocketCAN `vcan0` Harness** | Multi-Daemon Closed Loop | **Passed** (`aegis_hil_sim`, `aegis_gateway_node`, `aegis_tmtc_daemon`, `TacticalGcsApp` with kernel `CAN_RAW_FILTER`) | **PASS** |
 
@@ -324,3 +324,4 @@ aegis-critical-systems/
 | **Phase 5** | Lock-free Seqlock SHM, TCP fragment reassembly, `SIGABRT` trap test, full multi-process E2E | **DONE** |
 | **Phase 6** | Live `vcan0` multi-daemon harness, full S1000D XSD/BREX validation, ELF size & WCET CI gates | **DONE** |
 | **Phase 7** | DO-330 `aegis-trace` qualification (`SRS-TRACE-001`), `gcov` coverage threshold gate, static format/hygiene gates (`v1.0.1`) | **DONE** |
+| **Phase 8** | FFI alignment & HMAC key zeroization, `SRS-GW-008` polling quota, `epoll` SHM resync, deterministic `Cargo.lock` (`v1.1.0`) | **DONE** |
