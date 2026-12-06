@@ -20,6 +20,9 @@ extern "C" {
 
 #define AEGIS_DEFAULT_SHM_NAME "/aegis_tmtc_shm"
 #define AEGIS_SHM_READ_RETRIES 64U
+#define AEGIS_SHM_GW_INIT      0U
+#define AEGIS_SHM_GW_OPERATIONAL 1U
+#define AEGIS_SHM_GW_SAFE_STATE  2U
 
 typedef struct s_aegis_tmtc_shm
 {

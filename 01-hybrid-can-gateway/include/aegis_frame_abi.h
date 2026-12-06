@@ -43,6 +43,12 @@ extern "C" {
 #define AEGIS_DTC_REPLAY_ATTACK   0x0106U
 #define AEGIS_DTC_WCET_OVERRUN    0x0107U
 #define AEGIS_DTC_TC_SAFE_CMD     0x0108U
+#define AEGIS_DTC_KEY_PROVISION   0x0109U
+
+/* Telemetry Fault Mask Bits (aligned across HIL Plant, HUMS & Java GCS DAO) */
+#define AEGIS_FAULT_BIT_THERMAL      0x01U
+#define AEGIS_FAULT_BIT_OVERCURRENT  0x02U
+#define AEGIS_FAULT_BIT_HUMS_ANOMALY 0x04U
 
 /*
  * @req SRS-GW-001

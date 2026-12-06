@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(aegis_critical_systems
-    VERSION 1.1.0
+    VERSION 1.2.0
     DESCRIPTION "Deterministic Mixed-Language Architecture for Mission-Critical Telemetry & HIL"
     LANGUAGES C CXX
 )
@@ -168,6 +168,16 @@ add_executable(aegis_hums_bench
 target_link_libraries(aegis_hums_bench PRIVATE aegis_hums_core)
 target_compile_options(aegis_hums_bench PRIVATE ${AEGIS_CXX_FLAGS})
 target_link_options(aegis_hums_bench PRIVATE
+    -Wl,--gc-sections
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc>
+)
+
+add_executable(aegis_hums_daemon
+    03-lockfree-hums/src/main_hums_daemon.cpp
+)
+target_link_libraries(aegis_hums_daemon PRIVATE aegis_hums_core)
+target_compile_options(aegis_hums_daemon PRIVATE ${AEGIS_CXX_FLAGS})
+target_link_options(aegis_hums_daemon PRIVATE
     -Wl,--gc-sections
     $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc>
 )

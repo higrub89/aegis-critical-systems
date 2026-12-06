@@ -48,10 +48,14 @@ aegis::hil::FaultMode parse_fault_mode(const char *arg) noexcept
 int main(int argc, char **argv)
 {
     const char             *iface = "vcan0";
+    const char             *key_file = nullptr;
+    bool                    strict_key = false;
     std::uint32_t           max_cycles = 100U;
     aegis::hil::FaultMode   injected_fault = aegis::hil::FaultMode::None;
     std::uint32_t           fault_at_cycle = 50U;
-    const std::uint8_t      hmac_key[] = "AEGIS_HV_BMS_SHARED_SECRET_2026";
+    const std::uint8_t      default_key[] = "AEGIS_HV_BMS_SHARED_SECRET_2026";
+    std::uint8_t            hmac_key[AEGIS_KEY_MAX_LEN] {};
+    std::size_t             hmac_key_len = 0U;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -91,10 +95,19 @@ int main(int argc, char **argv)
             }
             fault_at_cycle = static_cast<std::uint32_t>(val);
         }
+        else if (std::strcmp(argv[i], "--key-file") == 0 && (i + 1) < argc)
+        {
+            key_file = argv[++i];
+        }
+        else if (std::strcmp(argv[i], "--strict-key") == 0)
+        {
+            strict_key = true;
+        }
         else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
         {
             std::printf(
-                "Usage: %s [--iface IFACE] [--cycles N] [--fault none|thermal|surge|emi|auth] [--fault-at CYCLE]\n",
+                "Usage: %s [--iface IFACE] [--cycles N] [--fault none|thermal|surge|emi|auth] "
+                "[--fault-at CYCLE] [--key-file PATH] [--strict-key]\n",
                 argv[0]);
             return 0;
         }
@@ -103,6 +116,32 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "[AEGIS-HIL] Unknown or incomplete argument: %s\n", argv[i]);
             return 1;
         }
+    }
+
+    if (key_file != nullptr)
+    {
+        const int key_rc =
+            aegis_load_hmac_key_file(key_file, hmac_key, sizeof(hmac_key), &hmac_key_len);
+        if (key_rc != 0)
+        {
+            std::fprintf(stderr,
+                         "[AEGIS-HIL] Failed to load HMAC key '%s' (err=%d, DTC-0x%04X)\n",
+                         key_file,
+                         key_rc,
+                         static_cast<unsigned>(AEGIS_DTC_KEY_PROVISION));
+            aegis_zeroize(hmac_key, sizeof(hmac_key));
+            return 1;
+        }
+    }
+    else if (strict_key)
+    {
+        std::fprintf(stderr, "[AEGIS-HIL] --strict-key requires --key-file <PATH>\n");
+        return 1;
+    }
+    else
+    {
+        hmac_key_len = sizeof(default_key) - 1U;
+        std::memcpy(hmac_key, default_key, hmac_key_len);
     }
 
     struct sigaction sa {};
@@ -117,6 +156,7 @@ int main(int argc, char **argv)
                      "[AEGIS-HIL] Cannot open SocketCAN '%s' (err=%d). Run scripts/setup_vcan.sh first.\n",
                      iface,
                      -can_fd);
+        aegis_zeroize(hmac_key, sizeof(hmac_key));
         return 1;
     }
 
@@ -148,7 +188,7 @@ int main(int argc, char **argv)
         plant.tick_1khz();
 
         struct canfd_frame frame {};
-        if (plant.build_canfd_wire_frame(frame, hmac_key, sizeof(hmac_key) - 1U) == 0)
+        if (plant.build_canfd_wire_frame(frame, hmac_key, hmac_key_len) == 0)
         {
             const ssize_t wr = write(can_fd, &frame, sizeof(frame));
             if (wr != static_cast<ssize_t>(sizeof(frame)))
@@ -161,6 +201,7 @@ int main(int argc, char **argv)
         (void)clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wakeup, nullptr);
     }
 
+    aegis_zeroize(hmac_key, sizeof(hmac_key));
     (void)close(can_fd);
     std::printf("[AEGIS-HIL] Shutdown: state=%u V=%u mV I=%d mA T=%d dC seq=%u\n",
                 static_cast<unsigned>(plant.state()),

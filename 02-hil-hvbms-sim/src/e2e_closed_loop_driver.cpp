@@ -87,6 +87,7 @@ int main(int argc, char **argv)
     std::uint32_t max_ticks = 200U;
     std::uint32_t fault_at_tick = 10U;
     std::uint32_t period_ms = 20U;
+    bool          wait_reset = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -105,6 +106,10 @@ int main(int argc, char **argv)
         else if (std::strcmp(argv[i], "--period-ms") == 0 && (i + 1) < argc)
         {
             period_ms = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        }
+        else if (std::strcmp(argv[i], "--wait-reset") == 0)
+        {
+            wait_reset = true;
         }
     }
 
@@ -174,6 +179,8 @@ int main(int argc, char **argv)
 
     std::uint64_t hums_anomalies = 0ULL;
     std::uint32_t tc_acked = 0U;
+    std::uint32_t seen_reset = __atomic_load_n(&shm->tc_reset_req, __ATOMIC_ACQUIRE);
+    bool          reset_recovered = false;
 
     /* Complete Init -> Precharge -> Operational ramp and publish nominal baseline */
     for (int ramp = 0; ramp < 4; ++ramp)
@@ -249,7 +256,7 @@ int main(int argc, char **argv)
         if (__atomic_load_n(&shm->tc_safe_state_req, __ATOMIC_ACQUIRE) != 0U)
         {
             g_gw_state.mode = AEGIS_GW_SAFE_STATE;
-            g_gw_state.last_dtc = AEGIS_DTC_AUTH_FAILURE;
+            g_gw_state.last_dtc = AEGIS_DTC_TC_SAFE_CMD;
             aegis_shm_publish(shm,
                               &g_gw_state.last_telemetry,
                               static_cast<std::uint16_t>(g_gw_state.mode),
@@ -262,6 +269,30 @@ int main(int argc, char **argv)
         sleep_ms(period_ms);
     }
 
+    if (wait_reset && g_gw_state.mode == AEGIS_GW_SAFE_STATE)
+    {
+        for (std::uint32_t w = 0U; w < 250U; ++w)
+        {
+            const std::uint32_t cur_reset =
+                __atomic_load_n(&shm->tc_reset_req, __ATOMIC_ACQUIRE);
+            if (cur_reset != seen_reset)
+            {
+                seen_reset = cur_reset;
+                (void)aegis_gw_reset(&g_gw_state);
+                aegis_shm_publish(shm,
+                                  &g_gw_state.last_telemetry,
+                                  static_cast<std::uint16_t>(g_gw_state.mode),
+                                  g_gw_state.last_dtc,
+                                  aegis_monotonic_ns());
+                tc_acked = __atomic_add_fetch(&shm->tc_ack, 1U, __ATOMIC_RELEASE);
+                reset_recovered = true;
+                break;
+            }
+            sleep_ms(period_ms);
+        }
+    }
+
+    aegis_gw_scrub_keys(&g_gw_state);
     (void)close(sv[0]);
     (void)close(sv[1]);
     (void)munmap(shm, sizeof(t_aegis_tmtc_shm));
@@ -271,14 +302,25 @@ int main(int argc, char **argv)
     }
 
     std::printf(
-        "[AEGIS-E2E-DRV] frames_ok=%llu hums_anomalies=%llu gw_mode=%d tc_ack=%u\n",
+        "[AEGIS-E2E-DRV] frames_ok=%llu hums_anomalies=%llu gw_mode=%d tc_ack=%u reset=%d\n",
         static_cast<unsigned long long>(g_gw_state.frames_ok),
         static_cast<unsigned long long>(hums_anomalies),
         static_cast<int>(g_gw_state.mode),
-        tc_acked);
+        tc_acked,
+        reset_recovered ? 1 : 0);
 
-    if (g_gw_state.frames_ok < 10ULL || g_gw_state.mode != AEGIS_GW_SAFE_STATE
-        || tc_acked < 1U || hums_anomalies == 0ULL)
+    if (g_gw_state.frames_ok < 10ULL || tc_acked < 1U || hums_anomalies == 0ULL)
+    {
+        return 5;
+    }
+    if (wait_reset)
+    {
+        if (!reset_recovered || g_gw_state.mode != AEGIS_GW_OPERATIONAL || tc_acked < 2U)
+        {
+            return 6;
+        }
+    }
+    else if (g_gw_state.mode != AEGIS_GW_SAFE_STATE)
     {
         return 5;
     }

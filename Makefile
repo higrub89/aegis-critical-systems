@@ -135,9 +135,10 @@ coverage: build-rust build-java
 		-DCMAKE_C_FLAGS="--coverage -O0 -g" \
 		-DCMAKE_CXX_FLAGS="--coverage -O0 -g"
 	@cmake --build build-cov --parallel
+	@find build-cov -name '*.gcda' -delete
 	@ctest --test-dir build-cov --output-on-failure
 	@./scripts/test_cli_entrypoints.sh build-cov
-	@./scripts/check_coverage.sh build-cov 72
+	@./scripts/check_coverage.sh build-cov 80
 
 clean:
 	@rm -rf $(BUILD_DIR) build-asan build-tsan build-cov $(REPORTS_DIR)

@@ -34,3 +34,16 @@ requirements:
     isolation_action: >
       Flag anomaly alert (DTC-0x302) to Ground Control Station when absolute Q15
       innovation residual exceeds calibrated thermal or voltage thresholds.
+
+  - id: SRS-HUMS-003
+    title: Standalone Live HUMS Daemon over POSIX SHM with Allocation Trap
+    dal: DAL-B
+    hazard: MIL-882E-CAT-II
+    fault: DTC-0x302
+    description: >
+      The standalone aegis_hums_daemon shall consume tear-free snapshots from
+      POSIX shared memory through a static SPSC ring and Q15 EKF under an armed
+      linker malloc trap, publishing anomaly state atomically for GCS ingestion.
+    isolation_action: >
+      Latch DTC-0x302 atomically into SHM hums_last_dtc until TC_RESET clears
+      the fault latch, triggering fault_mask bit 0x04 propagation in TM frames.

@@ -254,6 +254,44 @@ int test_seqlock_shm_concurrent_reader_writer() noexcept
     return torn_error.load(std::memory_order_acquire);
 }
 
+int test_shm_publish_hums_atomic() noexcept
+{
+    alignas(64) static t_aegis_tmtc_shm shared_bus {};
+    const t_aegis_telemetry_data        nom {417750U, 50000, 255, 2U, 0U};
+
+    aegis_shm_publish(&shared_bus, &nom, AEGIS_SHM_GW_OPERATIONAL, 0U, 1000000ULL);
+    aegis_shm_publish_hums(&shared_bus, 1234, -567, aegis::hums::kDtcHumsAnomaly, 2U);
+
+    t_aegis_telemetry_data out_tel {};
+    std::uint16_t          out_mode = 0U;
+    std::uint16_t          out_dtc = 0U;
+    std::uint64_t          out_ts = 0ULL;
+    if (aegis_shm_read_snapshot(&shared_bus, &out_tel, &out_mode, &out_dtc, &out_ts) != 0)
+    {
+        return 1;
+    }
+    if (out_tel.pack_voltage_mv != 417750U || out_mode != AEGIS_SHM_GW_OPERATIONAL
+        || out_ts != 1000000ULL)
+    {
+        return 2;
+    }
+    if (__atomic_load_n(&shared_bus.hums_filtered_volt_q15, __ATOMIC_ACQUIRE) != 1234
+        || __atomic_load_n(&shared_bus.hums_filtered_temp_q15, __ATOMIC_ACQUIRE) != -567
+        || __atomic_load_n(&shared_bus.hums_last_dtc, __ATOMIC_ACQUIRE) != 0x0302U
+        || __atomic_load_n(&shared_bus.hums_anomalies, __ATOMIC_ACQUIRE) != 2U)
+    {
+        return 3;
+    }
+
+    aegis_shm_publish(nullptr, &nom, 1U, 0U, 0ULL);
+    aegis_shm_publish_hums(nullptr, 0, 0, 0U, 0U);
+    if (aegis_shm_read_snapshot(nullptr, &out_tel, nullptr, nullptr, nullptr) != EINVAL)
+    {
+        return 4;
+    }
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -286,6 +324,12 @@ int main()
     if (rc != 0)
     {
         std::fprintf(stderr, "[FAIL] test_seqlock_shm_concurrent_reader_writer: %d\n", rc);
+        return 1;
+    }
+    rc = test_shm_publish_hums_atomic();
+    if (rc != 0)
+    {
+        std::fprintf(stderr, "[FAIL] test_shm_publish_hums_atomic: %d\n", rc);
         return 1;
     }
     std::printf("[PASS] Wait-Free SPSC Ring, POSIX SHM Seqlock & Q15 Fixed-Point EKF verified.\n");

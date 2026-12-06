@@ -87,9 +87,11 @@ int main(int argc, char **argv)
     struct sigaction  sa;
     const char       *iface;
     const char       *shm_name;
+    const char       *key_file;
     t_aegis_tmtc_shm *shm_bus;
     uint32_t          max_cycles;
     int32_t           rt_active;
+    int               strict_key;
     int               shm_created;
     int               can_fd;
     uint32_t          seen_reset_cnt;
@@ -97,13 +99,13 @@ int main(int argc, char **argv)
 
     iface = "vcan0";
     shm_name = AEGIS_DEFAULT_SHM_NAME;
+    key_file = NULL;
+    strict_key = 0;
     max_cycles = 0U;
     (void)memset(&cfg, 0, sizeof(cfg));
     cfg.period_ns = AEGIS_DEFAULT_PERIOD_NS;
     cfg.cpu_core = 0;
     cfg.rt_priority = 80;
-    cfg.hmac_key_len = sizeof(default_key) - 1U;
-    (void)memcpy(cfg.hmac_key, default_key, cfg.hmac_key_len);
 
     for (i = 1; i < argc; ++i)
     {
@@ -133,9 +135,18 @@ int main(int argc, char **argv)
             }
             cfg.cpu_core = (int32_t)tmp_cpu;
         }
+        else if (strcmp(argv[i], "--key-file") == 0 && (i + 1) < argc)
+        {
+            key_file = argv[++i];
+        }
+        else if (strcmp(argv[i], "--strict-key") == 0)
+        {
+            strict_key = 1;
+        }
         else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)
         {
-            (void)printf("Usage: %s [--iface IFACE] [--shm NAME] [--cycles N] [--cpu CORE]\n",
+            (void)printf("Usage: %s [--iface IFACE] [--shm NAME] [--cycles N] [--cpu CORE] "
+                         "[--key-file PATH] [--strict-key]\n",
                          argv[0]);
             return (0);
         }
@@ -146,6 +157,33 @@ int main(int argc, char **argv)
         }
     }
 
+    if (key_file != NULL)
+    {
+        int key_rc = aegis_load_hmac_key_file(
+            key_file, cfg.hmac_key, sizeof(cfg.hmac_key), &cfg.hmac_key_len);
+        if (key_rc != 0)
+        {
+            (void)fprintf(stderr,
+                          "[AEGIS-GW] Failed to load HMAC key '%s' (err=%d, DTC-0x%04X)\n",
+                          key_file,
+                          key_rc,
+                          (unsigned)AEGIS_DTC_KEY_PROVISION);
+            aegis_zeroize(&cfg, sizeof(cfg));
+            return (1);
+        }
+    }
+    else if (strict_key != 0)
+    {
+        (void)fprintf(stderr, "[AEGIS-GW] --strict-key requires --key-file <PATH>\n");
+        aegis_zeroize(&cfg, sizeof(cfg));
+        return (1);
+    }
+    else
+    {
+        cfg.hmac_key_len = sizeof(default_key) - 1U;
+        (void)memcpy(cfg.hmac_key, default_key, cfg.hmac_key_len);
+    }
+
     (void)memset(&sa, 0, sizeof(sa));
     sa.sa_handler = handle_sigint;
     (void)sigaction(SIGINT, &sa, NULL);
@@ -154,6 +192,7 @@ int main(int argc, char **argv)
     if (aegis_gw_init(&g_state, &cfg) != 0)
     {
         (void)fprintf(stderr, "[AEGIS-GW] Failed to initialize gateway state\n");
+        aegis_zeroize(&cfg, sizeof(cfg));
         return (1);
     }
 
@@ -168,12 +207,16 @@ int main(int argc, char **argv)
                       "[AEGIS-GW] Cannot open SocketCAN '%s' (err=%d). Run scripts/setup_vcan.sh first.\n",
                       iface,
                       -can_fd);
+        aegis_gw_scrub_keys(&g_state);
+        aegis_zeroize(&cfg, sizeof(cfg));
         return (1);
     }
     if (aegis_can_set_filter(can_fd, 0x120U, CAN_SFF_MASK) != 0)
     {
         (void)fprintf(stderr, "[AEGIS-GW] Failed to configure kernel SocketCAN acceptance filter\n");
         (void)close(can_fd);
+        aegis_gw_scrub_keys(&g_state);
+        aegis_zeroize(&cfg, sizeof(cfg));
         return (1);
     }
 

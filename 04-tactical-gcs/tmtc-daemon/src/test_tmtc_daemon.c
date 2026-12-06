@@ -557,9 +557,92 @@ static int test_epoll_magic_resync_and_tc_reset(void)
     return (rc);
 }
 
+/* SHM HUMS DTC-0x302 must set fault_mask bit 0x04 in TM, cleared by TC_RESET */
+static int test_epoll_propagates_hums_dtc_and_reset_clears(void)
+{
+    t_tmtc_fixture         fx;
+    t_aegis_telemetry_data tel;
+    uint8_t                rx_buf[AEGIS_TMTC_PKT_SIZE];
+    uint8_t                tc_buf[AEGIS_TMTC_PKT_SIZE];
+    t_aegis_tmtc_packet    pkt;
+    int                    rc;
+
+    rc = fixture_setup(&fx, "hums_dtc");
+    if (rc == 0 && fixture_poll(&fx) != 0)
+        rc = 30;
+    /* Drain initial zeroed TM packet sent upon client accept */
+    if (rc == 0
+        && recv(fx.client_sock, rx_buf, sizeof(rx_buf), MSG_WAITALL) != (ssize_t)sizeof(rx_buf))
+        rc = 30;
+    tel.pack_voltage_mv = 417750U;
+    tel.pack_current_ma = 50000;
+    tel.max_cell_temp_dc = 265;
+    tel.contactor_state = 2U;
+    tel.fault_mask = 0U;
+    if (rc == 0)
+    {
+        aegis_shm_publish(fx.shm, &tel, AEGIS_SHM_GW_OPERATIONAL, 0U, 5000000ULL);
+        aegis_shm_publish_hums(fx.shm, 120, 410, 0x0302U, 1U);
+    }
+    if (rc == 0 && fixture_poll(&fx) != 0)
+        rc = 31;
+    if (rc == 0
+        && recv(fx.client_sock, rx_buf, sizeof(rx_buf), MSG_WAITALL) != (ssize_t)sizeof(rx_buf))
+        rc = 32;
+    if (rc == 0 && aegis_tmtc_decode_verify(rx_buf, &pkt) != 0)
+        rc = 33;
+    if (rc == 0 && (pkt.telemetry.fault_mask & AEGIS_FAULT_BIT_HUMS_ANOMALY) == 0U)
+        rc = 34;
+
+    if (rc == 0 && aegis_tmtc_encode(tc_buf, (uint8_t)AEGIS_MSG_TC_RESET, 8U, 10U, &tel) != 0)
+        rc = 35;
+    if (rc == 0 && send(fx.client_sock, tc_buf, sizeof(tc_buf), 0) != (ssize_t)sizeof(tc_buf))
+        rc = 36;
+    if (rc == 0)
+        settle_5ms();
+    if (rc == 0 && fixture_poll(&fx) != 0)
+        rc = 37;
+    if (rc == 0 && __atomic_load_n(&fx.shm->hums_last_dtc, __ATOMIC_ACQUIRE) != 0U)
+        rc = 38;
+
+    /* Negative contract assertions: null args & no-magic stream discard */
+    if (rc == 0
+        && (aegis_tmtc_encode(NULL, (uint8_t)AEGIS_MSG_TM_TELEMETRY, 0U, 0U, &tel) != EINVAL
+            || aegis_tmtc_decode_verify(NULL, &pkt) != EINVAL
+            || aegis_tmtc_epoll_poll_ex(-1, 0, fx.client_fds, fx.rx_slots, 1U, fx.shm, &fx.seq,
+                                        NULL, NULL, NULL, 0)
+                   != EINVAL))
+        rc = 39;
+
+    /* Pure non-magic bytes (no 0x01 magic prefix byte) must discard full 32B window */
+    if (rc == 0)
+    {
+        uint8_t noise[AEGIS_TMTC_PKT_SIZE];
+        (void)memset(noise, 0xAA, sizeof(noise));
+        if (send(fx.client_sock, noise, sizeof(noise), 0) != (ssize_t)sizeof(noise))
+            rc = 40;
+        else
+        {
+            settle_5ms();
+            if (fixture_poll(&fx) != 0 || fx.rx_slots[0].len != 0U)
+                rc = 41;
+        }
+    }
+    fixture_teardown(&fx);
+    return (rc);
+}
+
 int main(void)
 {
     int rc;
+
+    rc = test_epoll_propagates_hums_dtc_and_reset_clears();
+    if (rc != 0)
+    {
+        (void)fprintf(
+            stderr, "[FAIL] test_epoll_propagates_hums_dtc_and_reset_clears: %d\n", rc);
+        return (1);
+    }
 
     rc = test_epoll_rdhup_drains_pending_tc();
     if (rc != 0)

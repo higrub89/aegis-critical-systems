@@ -20,6 +20,7 @@ extern "C" {
 #define AEGIS_DEFAULT_PERIOD_NS    1000000ULL /* 1 kHz cyclic executive */
 #define AEGIS_MAX_CONSEC_AUTH_FAIL 3U
 #define AEGIS_MAX_FRAMES_PER_TICK  16U        /* Babbling-idiot CAN-FD WCET quota */
+#define AEGIS_KEY_MIN_LEN          16U
 #define AEGIS_KEY_MAX_LEN          64U
 #define AEGIS_DTC_RT_LOCK_FAIL     0x0105U
 
@@ -69,6 +70,10 @@ int      aegis_can_set_filter(int fd, uint32_t can_id, uint32_t can_mask);
 int      aegis_gw_init(t_aegis_gw_state *state, const t_aegis_gw_config *cfg);
 int      aegis_gw_reset(t_aegis_gw_state *state);
 void     aegis_gw_scrub_keys(t_aegis_gw_state *state);
+int      aegis_load_hmac_key_file(const char *path,
+                                  uint8_t    *out_key,
+                                  size_t      max_len,
+                                  size_t     *out_len);
 int      aegis_gw_check_antireplay(t_aegis_gw_state *state, uint32_t rx_seq);
 int      aegis_gw_step_frame(t_aegis_gw_state         *state,
                              const struct canfd_frame *rx_frame,

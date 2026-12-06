@@ -5,7 +5,7 @@
 set -euo pipefail
 
 COV_DIR="${1:-build-cov}"
-MIN_PROD_PCT="${2:-72}"
+MIN_PROD_PCT="${2:-80}"
 ROOT_PREFIX="$(pwd)/"
 
 mapfile -t GCNO_FILES < <(find "${COV_DIR}" \( -path '*CMakeFiles/aegis*' -o -path '*CMakeFiles/test_*' \) -name '*.gcno' | sort)

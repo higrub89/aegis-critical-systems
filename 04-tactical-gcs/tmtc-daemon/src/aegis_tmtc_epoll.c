@@ -358,9 +358,10 @@ static void process_client_rx(int                   epoll_fd,
                 }
                 else if (tc_pkt.msg_type == (uint8_t)AEGIS_MSG_TC_RESET)
                 {
-                    /* Order matters: publish reset++ before clearing the latch */
+                    /* Order matters: publish reset++ before clearing latches */
                     (void)__atomic_fetch_add(&shm->tc_reset_req, 1U, __ATOMIC_RELEASE);
                     __atomic_store_n(&shm->tc_safe_state_req, 0U, __ATOMIC_RELEASE);
+                    __atomic_store_n(&shm->hums_last_dtc, 0U, __ATOMIC_RELEASE);
                 }
                 rx_slots[slot_idx].len = 0U;
             }
@@ -464,6 +465,8 @@ int aegis_tmtc_epoll_poll_ex(int                   epoll_fd,
     ts_snap = 0ULL;
     if (aegis_shm_read_snapshot(shm, &tel_snap, NULL, NULL, &ts_snap) != 0)
         return (0);
+    if (__atomic_load_n(&shm->hums_last_dtc, __ATOMIC_ACQUIRE) == 0x0302U)
+        tel_snap.fault_mask = (uint8_t)(tel_snap.fault_mask | (uint8_t)AEGIS_FAULT_BIT_HUMS_ANOMALY);
 
     *seq_counter += 1U;
     if (aegis_tmtc_encode(pkt_buf,

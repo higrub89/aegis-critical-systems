@@ -6,12 +6,14 @@
  * Standard: ISO/IEC 9899:2018 (C17)
  * ========================================================================== */
 
+#define _POSIX_C_SOURCE 200809L
 #include "aegis_gateway.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void encode_u32_le(uint8_t *dst, uint32_t val)
@@ -294,6 +296,18 @@ static int test_babbling_idiot_quota(void)
     if (rc == 0 && (aegis_gw_poll_cycle(NULL, sv[0]) != EINVAL
                     || aegis_gw_poll_cycle(&state, -1) != EINVAL))
         rc = 9;
+
+    /* Period = 1 ns forces deterministic WCET overrun detection on poll cycle */
+    if (rc == 0)
+    {
+        state.config.period_ns = 1ULL;
+        if (build_wire_frame(&frame, key, cfg.hmac_key_len, 100U, 412000U) != 0)
+            rc = 10;
+        else if (write(sv[1], &frame, sizeof(frame)) != (ssize_t)sizeof(frame))
+            rc = 11;
+        else if (aegis_gw_poll_cycle(&state, sv[0]) != 0 || state.wcet_overruns == 0ULL)
+            rc = 12;
+    }
     (void)close(sv[0]);
     (void)close(sv[1]);
     return (rc);
@@ -346,9 +360,137 @@ static int test_reset_preserves_antireplay_and_scrub(void)
     return (0);
 }
 
+static int write_temp_key(const char *path, const uint8_t *data, size_t len, mode_t mode)
+{
+    int     fd;
+    ssize_t wr;
+
+    (void)unlink(path);
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+    if (fd < 0)
+        return (-1);
+    wr = write(fd, data, len);
+    if (wr != (ssize_t)len || fchmod(fd, mode) != 0)
+    {
+        (void)close(fd);
+        (void)unlink(path);
+        return (-1);
+    }
+    (void)close(fd);
+    return (0);
+}
+
+static int buffer_all_zero(const uint8_t *buf, size_t len)
+{
+    size_t i;
+
+    for (i = 0U; i < len; ++i)
+    {
+        if (buf[i] != 0U)
+            return (0);
+    }
+    return (1);
+}
+
+static int test_hmac_key_file_provisioning(void)
+{
+    const uint8_t valid_key[32] = "0123456789ABCDEF0123456789ABCDEF";
+    const uint8_t short_key[8] = "tooshort";
+    uint8_t       long_key[65];
+    uint8_t       out_key[AEGIS_KEY_MAX_LEN];
+    size_t        out_len;
+    char          key_path[96];
+    char          link_path[96];
+    int           rc;
+
+    (void)memset(long_key, 0x41, sizeof(long_key));
+    (void)snprintf(key_path, sizeof(key_path), "/tmp/aegis_key_test_%ld.bin", (long)getpid());
+    (void)snprintf(link_path, sizeof(link_path), "/tmp/aegis_key_link_%ld.bin", (long)getpid());
+    (void)unlink(link_path);
+
+    if (aegis_load_hmac_key_file(NULL, out_key, sizeof(out_key), &out_len) != EINVAL
+        || aegis_load_hmac_key_file("", out_key, sizeof(out_key), &out_len) != EINVAL
+        || aegis_load_hmac_key_file(key_path, NULL, sizeof(out_key), &out_len) != EINVAL
+        || aegis_load_hmac_key_file(key_path, out_key, 8U, &out_len) != EINVAL)
+        return (1);
+
+    if (write_temp_key(key_path, valid_key, sizeof(valid_key), S_IRUSR | S_IWUSR) != 0)
+        return (2);
+    rc = aegis_load_hmac_key_file(key_path, out_key, sizeof(out_key), &out_len);
+    if (rc != 0 || out_len != sizeof(valid_key)
+        || memcmp(out_key, valid_key, sizeof(valid_key)) != 0)
+    {
+        (void)unlink(key_path);
+        return (3);
+    }
+
+    /* Symlink must be rejected via O_NOFOLLOW (ELOOP) with buffer zeroized */
+    if (symlink(key_path, link_path) == 0)
+    {
+        rc = aegis_load_hmac_key_file(link_path, out_key, sizeof(out_key), &out_len);
+        (void)unlink(link_path);
+        if (rc != ELOOP || out_len != 0U || buffer_all_zero(out_key, sizeof(out_key)) == 0)
+        {
+            (void)unlink(key_path);
+            return (4);
+        }
+    }
+
+    /* Group/other permissions (0644) must fail with EACCES */
+    if (chmod(key_path, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) != 0)
+    {
+        (void)unlink(key_path);
+        return (5);
+    }
+    (void)memset(out_key, 0x55, sizeof(out_key));
+    rc = aegis_load_hmac_key_file(key_path, out_key, sizeof(out_key), &out_len);
+    if (rc != EACCES || out_len != 0U || buffer_all_zero(out_key, sizeof(out_key)) == 0)
+    {
+        (void)unlink(key_path);
+        return (6);
+    }
+
+    /* Short key (<16B) must fail with EINVAL */
+    if (write_temp_key(key_path, short_key, sizeof(short_key), S_IRUSR | S_IWUSR) != 0)
+        return (7);
+    rc = aegis_load_hmac_key_file(key_path, out_key, sizeof(out_key), &out_len);
+    if (rc != EINVAL || out_len != 0U || buffer_all_zero(out_key, sizeof(out_key)) == 0)
+    {
+        (void)unlink(key_path);
+        return (8);
+    }
+
+    /* Oversized key (>64B) must fail with EMSGSIZE */
+    if (write_temp_key(key_path, long_key, sizeof(long_key), S_IRUSR | S_IWUSR) != 0)
+        return (9);
+    rc = aegis_load_hmac_key_file(key_path, out_key, sizeof(out_key), &out_len);
+    if (rc != EMSGSIZE || out_len != 0U || buffer_all_zero(out_key, sizeof(out_key)) == 0)
+    {
+        (void)unlink(key_path);
+        return (10);
+    }
+
+    /* Directory path must fail with EINVAL (not S_ISREG) */
+    if (aegis_load_hmac_key_file("/tmp", out_key, sizeof(out_key), &out_len) != EINVAL)
+    {
+        (void)unlink(key_path);
+        return (11);
+    }
+
+    (void)unlink(key_path);
+    return (0);
+}
+
 int main(void)
 {
     int rc;
+
+    rc = test_hmac_key_file_provisioning();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_hmac_key_file_provisioning: %d\n", rc);
+        return (1);
+    }
 
     rc = test_babbling_idiot_quota();
     if (rc != 0)

@@ -54,6 +54,7 @@ check_elf_budget "libaegis_hums_core.a" "${BUILD_DIR}/libaegis_hums_core.a" "" 4
 check_elf_budget "libaegis_tmtc_core.a" "${BUILD_DIR}/libaegis_tmtc_core.a" "" 8192 0 0
 check_elf_budget "aegis_gateway_node" "${BUILD_DIR}/aegis_gateway_node" "" 32768 2048 4096
 check_elf_budget "aegis_hil_sim" "${BUILD_DIR}/aegis_hil_sim" "" 32768 2048 4096
+check_elf_budget "aegis_hums_daemon" "${BUILD_DIR}/aegis_hums_daemon" "" 32768 2048 4096
 check_elf_budget "aegis_tmtc_daemon" "${BUILD_DIR}/aegis_tmtc_daemon" "" 32768 2048 4096
 
 echo "[PASS] All ELF .text/.data/.bss footprint budgets verified."

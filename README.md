@@ -152,8 +152,13 @@ Seqlock-protected atomic inter-process bridge linking the C17 cyclic executive, 
 | [0x1C..0x1F] telemetry.pack_current_ma (int32_t battery pack milliamperes)      |
 | [0x20..0x21] telemetry.max_cell_temp_dc (int16_t decidegrees Celsius, 0.1 C)    |
 | [0x22]       telemetry.contactor_state (uint8_t: 0=OPEN, 1=PRECHARGE, 2=CLOSED) |
-| [0x23]       telemetry.fault_mask (uint8_t bitfield: 0x01 OT, 0x02 OC)          |
-| [0x24..0x3F] cache-line tail padding (28 bytes to alignas(64))                  |
+| [0x23]       telemetry.fault_mask (uint8_t bitfield: 0x01 OT, 0x02 OC, 0x04 HUMS)|
+| [0x24..0x27] tc_reset_req (uint32_t atomic ground recovery request counter)       |
+| [0x28..0x2B] hums_anomalies (uint32_t cumulative Q15 EKF anomaly counter)         |
+| [0x2C..0x2D] hums_last_dtc (uint16_t active HUMS DTC: 0x0301 overrun / 0x0302)    |
+| [0x2E..0x2F] hums_filtered_temp_q15 (int16_t Q15 filtered cell temperature)       |
+| [0x30..0x31] hums_filtered_volt_q15 (int16_t Q15 filtered pack voltage)           |
+| [0x32..0x3F] reserved_pad[14] (14 bytes tail padding to alignas(64))              |
 +---------------------------------------------------------------------------------+
 ```
 
@@ -215,13 +220,13 @@ The comparison executes in identical CPU cycle counts regardless of byte match p
 | **Sanitizers (`ASan` + `UBSan`)** | Memory Bounds & UB Freedom | **0 violations** detected across C17 and C++23 suites | **PASS** |
 | **ThreadSanitizer (`TSan`)** | Zero Data Races in Lock-Free SPSC | **0 data races** detected in multithreaded stress testing | **PASS** |
 | **Rust Panic-Free Gate (`nm -u`)** | `no_std` Determinism | **0 `core::panicking` symbols** in `libaegis_parser.a` | **PASS** |
-| **ELF Footprint Budget Gate** | Static `.text`/`.data`/`.bss` Limits | **`aegis_parser`: 4065 B `.text`, 0 B `.data`/`.bss`**; all subsystems within budget | **PASS** |
-| **HUMS Latency / WCET Gate** | Sub-Microsecond Edge Execution | **$p50 = 50\ \text{ns}$, $p99 = 69\ \text{ns}$** ($N = 10,000$; CI gate $\le 2/5\ \mu\text{s}$) | **PASS** |
+| **ELF Footprint Budget Gate** | Static `.text`/`.data`/`.bss` Limits | **`aegis_parser`: 4538 B `.text`, 0 B `.data`/`.bss`**; all 4 daemons within budget | **PASS** |
+| **HUMS Latency / WCET Gate** | Sub-Microsecond Edge Execution | **$p50 = 50\ \text{ns}$, $p99 = 52\ \text{ns}$** ($N = 10,000$; CI gate $\le 2/5\ \mu\text{s}$) | **PASS** |
 | **S1000D Issue 5.0 XML Validation** | XSD Schema & BREX Compliance | **5/5 XML Data Modules validated** via `xmllint --schema` + `verify_s1000d_brex` | **PASS** |
-| **DO-178C / DO-330 Traceability Lockfile** | Cryptographic Integrity | **18/18 requirements verified** across 20 source links (`trace.lock`) | **PASS** |
-| **Production Line Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **77.10%** (`1185/1537` production lines; CI gate $\ge 72\%$) | **PASS** |
+| **DO-178C / DO-330 Traceability Lockfile** | Cryptographic Integrity | **21/21 requirements verified** across 23 source links (`trace.lock`) | **PASS** |
+| **Production Line Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **80.48%** (`1493/1855` production lines; CI gate $\ge 80\%$) | **PASS** |
 | **Static Quality & Format Gate** | `rustfmt`, `clippy`, `javac -Werror`, Git | **0 warnings / 0 formatting diffs / clean index** | **PASS** |
-| **Live SocketCAN `vcan0` Harness** | Multi-Daemon Closed Loop | **Passed** (`aegis_hil_sim`, `aegis_gateway_node`, `aegis_tmtc_daemon`, `TacticalGcsApp` with kernel `CAN_RAW_FILTER`) | **PASS** |
+| **Live SocketCAN `vcan0` Harness** | Multi-Daemon Closed Loop | **Passed** (`aegis_hil_sim`, `aegis_gateway_node`, `aegis_hums_daemon`, `aegis_tmtc_daemon`, `TacticalGcsApp` with kernel `CAN_RAW_FILTER`) | **PASS** |
 
 ---
 
@@ -250,7 +255,7 @@ make static-check
 # 4. Run AddressSanitizer, UndefinedBehaviorSanitizer & ThreadSanitizer
 make sanitizers
 
-# 5. Generate gcov code coverage metrics and verify threshold (>= 72%)
+# 5. Generate gcov code coverage metrics and verify threshold (>= 80%)
 make coverage
 
 # 6. Run end-to-end multi-process verification pipeline
@@ -325,3 +330,4 @@ aegis-critical-systems/
 | **Phase 6** | Live `vcan0` multi-daemon harness, full S1000D XSD/BREX validation, ELF size & WCET CI gates | **DONE** |
 | **Phase 7** | DO-330 `aegis-trace` qualification (`SRS-TRACE-001`), `gcov` coverage threshold gate, static format/hygiene gates (`v1.0.1`) | **DONE** |
 | **Phase 8** | FFI alignment & HMAC key zeroization, `SRS-GW-008` polling quota, `epoll` SHM resync, deterministic `Cargo.lock` (`v1.1.0`) | **DONE** |
+| **Phase 9** | Live `aegis_hums_daemon` + `DTC-0x302`, bidirectional `TC_RESET`, `--key-file` DO-326A provisioning, `>= 80%` `gcov` gate (`v1.2.0`) | **DONE** |

@@ -69,16 +69,18 @@ public final class SqliteCliAuditDao implements TelemetryAuditDao {
                         + "VALUES (:seq, :msg_type, :volt, :curr, :temp, :cont, :fmask, :ts, :crc);\n");
 
         if (frame.hasActiveHazard()) {
-            String dtcCode = resolveDtcCode(frame);
+            List<String> dtcCodes = resolveDtcCodes(frame);
             String severity = (frame.contactorState() == 0) ? "MIL-882E-CAT-I" : "MIL-882E-CAT-II";
-            validateToken(dtcCode);
             validateToken(severity);
-            sql.append(".parameter set :dtc \"'").append(dtcCode).append("'\"\n");
             sql.append(".parameter set :sev \"'").append(severity).append("'\"\n");
-            sql.append(
-                    "INSERT INTO dtc_events "
-                            + "(telemetry_seq, dtc_code, severity, fault_mask, contactor_state) "
-                            + "VALUES (:seq, :dtc, :sev, :fmask, :cont);\n");
+            for (String dtcCode : dtcCodes) {
+                validateToken(dtcCode);
+                sql.append(".parameter set :dtc \"'").append(dtcCode).append("'\"\n");
+                sql.append(
+                        "INSERT INTO dtc_events "
+                                + "(telemetry_seq, dtc_code, severity, fault_mask, contactor_state) "
+                                + "VALUES (:seq, :dtc, :sev, :fmask, :cont);\n");
+            }
         }
 
         sql.append("COMMIT;\n");
@@ -106,14 +108,21 @@ public final class SqliteCliAuditDao implements TelemetryAuditDao {
         // Each SQL batch closes its sqlite3 process deterministically via try-with-resources.
     }
 
-    private static String resolveDtcCode(TelemetryFrameDto frame) {
+    private static List<String> resolveDtcCodes(TelemetryFrameDto frame) {
+        List<String> codes = new ArrayList<>(3);
         if ((frame.faultMask() & 0x01) != 0) {
-            return "DTC-0x202";
+            codes.add("DTC-0x202");
         }
         if ((frame.faultMask() & 0x02) != 0) {
-            return "DTC-0x201";
+            codes.add("DTC-0x201");
         }
-        return (frame.contactorState() == 0) ? "DTC-0x104" : "DTC-0x401";
+        if ((frame.faultMask() & 0x04) != 0) {
+            codes.add("DTC-0x302");
+        }
+        if (codes.isEmpty()) {
+            codes.add((frame.contactorState() == 0) ? "DTC-0x104" : "DTC-0x401");
+        }
+        return codes;
     }
 
     private static void validateToken(String token) throws IOException {

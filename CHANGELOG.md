@@ -2,6 +2,15 @@
 
 All notable engineering milestones for **AEGIS Critical Systems** are documented in this file.
 
+## [1.2.0] - 2026-12-06
+
+### Live HUMS Daemon, Closed-Loop TC_RESET & DO-326A Key Provisioning (Phase 9)
+- Added standalone zero-heap `aegis_hums_daemon` (`03-lockfree-hums/src/main_hums_daemon.cpp`) reading tear-free POSIX SHM seqlock snapshots through an `.bss` SPSC ring buffer and Q15 EKF under an armed `--wrap={malloc,calloc,realloc}` allocation trap (`SRS-HUMS-003`).
+- Wired end-to-end `DTC-0x302` propagation from HUMS SHM through `aegis_tmtc_epoll.c` (`AEGIS_FAULT_BIT_HUMS_ANOMALY` / `0x04`) into `SqliteCliAuditDao` multi-DTC audit persistence, plus full `aegis_hums_daemon` integration in `test_e2e_pipeline.sh` and `test_vcan_daemons.sh`.
+- Completed bidirectional ground recovery (`SRS-GCS-004`): added `GcsTelemetryService.sendResetCommand`, `TacticalGcsApp --send-reset`, and `--wait-reset` verification in `e2e_closed_loop_driver.cpp` (`SAFE_STATE` -> `TC_RESET` -> `OPERATIONAL`).
+- Added DO-326A external HMAC key file provisioning `aegis_load_hmac_key_file` (`SRS-GW-009`, `O_NOFOLLOW`, `0600` permission check, `16..64` B validation, deterministic `aegis_zeroize`) with `--key-file` and `--strict-key` flags in `aegis_gateway_node` and `aegis_hil_sim`.
+- Updated `requirements/trace.lock` to **21/21 requirements across 23 source links**, added `aegis_hums_daemon` ELF footprint gate, raised `gcov` production line coverage gate from `72%` to **`80%`**, and aligned `t_aegis_tmtc_shm` layout documentation in `README.md`.
+
 ## [1.1.0] - 2026-12-05
 
 ### Security Hardening, Polling Quota & DO-330 Determinism

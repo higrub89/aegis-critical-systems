@@ -47,3 +47,16 @@ requirements:
     isolation_action: >
       Persist DTC hazard record in dtc_events table and transmit TC_SAFE_STATE
       back to the embedded TM/TC daemon.
+
+  - id: SRS-GCS-004
+    title: Closed-Loop Ground TC_RESET Command Dispatch and Recovery
+    dal: DAL-C
+    hazard: MIL-882E-CAT-III
+    fault: DTC-0x404
+    description: >
+      The Java 21 GCS console shall dispatch CRC-32C-authenticated TC_RESET
+      telecommands to the C17 epoll TM/TC daemon to clear latched SAFE_STATE
+      and HUMS anomaly flags while preserving gateway anti-replay counters.
+    isolation_action: >
+      Log operational socket or framing error with DTC-0x404 and keep SAFE_STATE
+      latched whenever TC_RESET verification or transmission fails.

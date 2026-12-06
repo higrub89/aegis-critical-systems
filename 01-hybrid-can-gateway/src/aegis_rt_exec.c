@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -282,6 +283,97 @@ void aegis_gw_scrub_keys(t_aegis_gw_state *state)
     aegis_zeroize(state->config.hmac_key, sizeof(state->config.hmac_key));
     aegis_zeroize(state->frame_ctx.hmac_tag, sizeof(state->frame_ctx.hmac_tag));
     state->config.hmac_key_len = 0U;
+}
+
+/*
+ * @req SRS-GW-009
+ * @fault DTC-0x109
+ * @hazard MIL-882E-CAT-I
+ */
+int aegis_load_hmac_key_file(const char *path,
+                             uint8_t    *out_key,
+                             size_t      max_len,
+                             size_t     *out_len)
+{
+    struct stat st;
+    size_t      total;
+    uint8_t     extra;
+    ssize_t     nread;
+    int         fd;
+
+    if (out_key != NULL && max_len > 0U)
+        aegis_zeroize(out_key, max_len);
+    if (out_len != NULL)
+        *out_len = 0U;
+    if (path == NULL || path[0] == '\0' || out_key == NULL || out_len == NULL
+        || max_len < AEGIS_KEY_MIN_LEN)
+    {
+        return (EINVAL);
+    }
+
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return (errno);
+
+    if (fstat(fd, &st) != 0)
+    {
+        int err = errno;
+        (void)close(fd);
+        return (err);
+    }
+    if (!S_ISREG(st.st_mode))
+    {
+        (void)close(fd);
+        return (EINVAL);
+    }
+    if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0U)
+    {
+        (void)close(fd);
+        return (EACCES);
+    }
+
+    total = 0U;
+    while (total < max_len)
+    {
+        nread = read(fd, out_key + total, max_len - total);
+        if (nread < 0)
+        {
+            int err = errno;
+            if (err == EINTR)
+                continue;
+            aegis_zeroize(out_key, max_len);
+            (void)close(fd);
+            return (err);
+        }
+        if (nread == 0)
+            break;
+        total += (size_t)nread;
+    }
+
+    if (total == max_len)
+    {
+        do
+        {
+            nread = read(fd, &extra, 1U);
+        } while (nread < 0 && errno == EINTR);
+        if (nread != 0)
+        {
+            int err = (nread < 0) ? errno : EMSGSIZE;
+            aegis_zeroize(&extra, sizeof(extra));
+            aegis_zeroize(out_key, max_len);
+            (void)close(fd);
+            return (err);
+        }
+    }
+
+    (void)close(fd);
+    if (total < AEGIS_KEY_MIN_LEN)
+    {
+        aegis_zeroize(out_key, max_len);
+        return (EINVAL);
+    }
+    *out_len = total;
+    return (0);
 }
 
 /*

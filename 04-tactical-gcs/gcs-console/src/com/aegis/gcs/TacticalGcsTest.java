@@ -110,6 +110,55 @@ public final class TacticalGcsTest {
         }
     }
 
+    private static void verifyHumsDtcPersistenceAndTcReset() throws IOException {
+        Path dbPath = Path.of("build", "aegis_gcs_reset_test.db");
+        Path schemaPath = Path.of("04-tactical-gcs", "gcs-console", "sql", "schema.sql");
+        Files.deleteIfExists(dbPath);
+
+        AtomicReference<TelemetryFrameDto> receivedReset = new AtomicReference<>();
+
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
+                TelemetryAuditDao dao = new SqliteCliAuditDao(dbPath, schemaPath);
+                GcsTelemetryService service = new GcsTelemetryService(dao)) {
+            dao.initializeSchema();
+            TelemetryFrameDto humsCombinedFault = new TelemetryFrameDto(
+                    TelemetryFrameDto.MSG_TM_TELEMETRY, 9L, 417750L, 50000, (short) 310, 2, 0x05, 99L, 0);
+            dao.saveFrameAndAudit(humsCombinedFault);
+            List<String> dtcs = dao.listDtcEvents();
+            if (dtcs.size() != 2
+                    || dtcs.stream().noneMatch(s -> s.contains("DTC-0x202"))
+                    || dtcs.stream().noneMatch(s -> s.contains("DTC-0x302"))) {
+                throw new AssertionError("Expected DTC-0x202 + DTC-0x302 for mask 0x05, got " + dtcs);
+            }
+
+            int port = server.getLocalPort();
+            Thread simDaemon = Thread.ofVirtual().start(() -> {
+                try (Socket client = server.accept();
+                        DataInputStream in = new DataInputStream(client.getInputStream())) {
+                    byte[] tcRaw = new byte[Crc32cCodec.PACKET_SIZE];
+                    in.readFully(tcRaw);
+                    receivedReset.set(Crc32cCodec.decodeAndVerify(tcRaw));
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+
+            service.sendResetCommand("127.0.0.1", port, 42L);
+            simDaemon.join();
+
+            TelemetryFrameDto resetDto = receivedReset.get();
+            if (resetDto == null || resetDto.msgType() != TelemetryFrameDto.MSG_TC_RESET
+                    || resetDto.seq() != 42L) {
+                throw new AssertionError("Expected TC_RESET seq=42 packet, got " + resetDto);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Test interrupted", e);
+        } finally {
+            Files.deleteIfExists(dbPath);
+        }
+    }
+
     /**
      * Runs all Java 21 Tactical GCS verification checks.
      *
@@ -119,6 +168,7 @@ public final class TacticalGcsTest {
     public static void main(String[] args) throws IOException {
         verifyCrc32cAndFraming();
         verifyEndToEndGcsAndSqlitePersistence();
+        verifyHumsDtcPersistenceAndTcReset();
         System.out.println("[PASS] Java 21 Tactical GCS (DAO/DTO, CRC-32C, ExecutorService & SQLite) verified.");
     }
 }

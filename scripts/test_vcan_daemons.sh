@@ -43,11 +43,12 @@ rm -f "${DB_PATH}" "/dev/shm${SHM_NAME}"
 
 "${BUILD_DIR}/aegis_tmtc_daemon" --port "${PORT}" --shm "${SHM_NAME}" &
 TMTC_PID=$!
+HUMS_PID=""
 GW_PID=""
 HIL_PID=""
 
 cleanup() {
-    for p in "${HIL_PID}" "${GW_PID}" "${TMTC_PID}"; do
+    for p in "${HIL_PID}" "${GW_PID}" "${HUMS_PID}" "${TMTC_PID}"; do
         if [[ -n "${p}" ]]; then
             kill -TERM "${p}" 2>/dev/null || true
             wait "${p}" 2>/dev/null || true
@@ -58,6 +59,9 @@ cleanup() {
 trap cleanup EXIT
 
 sleep 0.2
+"${BUILD_DIR}/aegis_hums_daemon" --shm "${SHM_NAME}" --period-ms 2 &
+HUMS_PID=$!
+
 "${BUILD_DIR}/aegis_gateway_node" --iface "${IFACE}" --shm "${SHM_NAME}" --cycles 2500 --cpu 0 > "${BUILD_DIR}/vcan_gw.log" 2>&1 &
 GW_PID=$!
 
@@ -97,9 +101,11 @@ java -cp build/java com.aegis.gcs.TacticalGcsApp \
 
 wait "${HIL_PID}" || true
 HIL_PID=""
-kill -TERM "${GW_PID}" 2>/dev/null || true
+kill -TERM "${GW_PID}" "${HUMS_PID}" 2>/dev/null || true
 wait "${GW_PID}" 2>/dev/null || true
+wait "${HUMS_PID}" 2>/dev/null || true
 GW_PID=""
+HUMS_PID=""
 
 cat "${BUILD_DIR}/vcan_gw.log"
 if grep -q "rejected=0" "${BUILD_DIR}/vcan_gw.log" && ! grep -q "ok=0 " "${BUILD_DIR}/vcan_gw.log"; then
@@ -113,9 +119,10 @@ rm -f "${BUILD_DIR}/vcan_gw.log"
 ROWS=$(sqlite3 "${DB_PATH}" "SELECT COUNT(*) FROM telemetry_audit;")
 NOMINAL_ROWS=$(sqlite3 "${DB_PATH}" "SELECT COUNT(*) FROM telemetry_audit WHERE fault_mask=0 AND contactor_state=2;")
 DTCS=$(sqlite3 "${DB_PATH}" "SELECT COUNT(*) FROM dtc_events WHERE dtc_code='DTC-0x202';")
-echo "[AEGIS-VCAN] Live vcan0 SQLite rows=${ROWS} nominal=${NOMINAL_ROWS} dtc_0x202=${DTCS}"
-if [[ "${ROWS}" -lt 15 || "${NOMINAL_ROWS}" -lt 2 || "${DTCS}" -lt 1 ]]; then
-    echo "[AEGIS-VCAN] FAIL: insufficient vcan0 telemetry or missing DTC-0x202"
+HUMS_DTCS=$(sqlite3 "${DB_PATH}" "SELECT COUNT(*) FROM dtc_events WHERE dtc_code='DTC-0x302';")
+echo "[AEGIS-VCAN] Live vcan0 SQLite rows=${ROWS} nominal=${NOMINAL_ROWS} dtc_0x202=${DTCS} dtc_0x302=${HUMS_DTCS}"
+if [[ "${ROWS}" -lt 15 || "${NOMINAL_ROWS}" -lt 2 || "${DTCS}" -lt 1 || "${HUMS_DTCS}" -lt 1 ]]; then
+    echo "[AEGIS-VCAN] FAIL: insufficient vcan0 telemetry or missing DTC-0x202/DTC-0x302"
     exit 1
 fi
 echo "[PASS] Live SocketCAN vcan0 multi-daemon integration verified."

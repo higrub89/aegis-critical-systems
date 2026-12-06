@@ -111,3 +111,17 @@ requirements:
     isolation_action: >
       Defer excess frames to the next tick, increment babbling_drops and
       wcet_overruns counters, and record DTC-0x107 in gateway status.
+
+  - id: SRS-GW-009
+    title: External DO-326A HMAC Key Provisioning with Strict File Hygiene
+    dal: DAL-A
+    hazard: MIL-882E-CAT-I
+    fault: DTC-0x109
+    description: >
+      The gateway and HIL simulator shall support provisioning the 256-bit
+      shared HMAC secret from an external regular file (--key-file) using
+      O_NOFOLLOW, verifying owner-only permissions (mode & 0077 == 0) and
+      bounded key length (16..64 bytes), and zeroizing key buffers on exit or error.
+    isolation_action: >
+      Zeroize key destination buffer immediately, reject insecure or malformed
+      key files with POSIX error and DTC-0x109, and abort node startup.

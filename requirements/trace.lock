@@ -1,6 +1,7 @@
 SRS-GCS-001|04-tactical-gcs/tmtc-daemon/src/aegis_crc32c.c|aegis_crc32c|37c5c8613829d1a583ba1163a1bf24e220dc59dfc889034c650cc675aa6deb54
 SRS-GCS-002|04-tactical-gcs/tmtc-daemon/src/aegis_tmtc_epoll.c|aegis_tmtc_epoll_poll_once|2889c6ff9f1a12b8bdb9c6aa8286b13d4358cb81ada3b5ee53aa863414d55f17
-SRS-GCS-003|04-tactical-gcs/gcs-console/src/com/aegis/gcs/service/GcsTelemetryService.java|ingestSession|8c38c3637764fa4131dbcc6091018b5fac61f197127443e47dd5e44b9ee63dba
+SRS-GCS-003|04-tactical-gcs/gcs-console/src/com/aegis/gcs/service/GcsTelemetryService.java|ingestSession|91fde4d0e0f7a04b7c8f0031faa3f59e609a2ef26d6cd5ca78a953e78df8d988
+SRS-GCS-004|04-tactical-gcs/gcs-console/src/com/aegis/gcs/service/GcsTelemetryService.java|sendResetCommand|b6a2cd518a7bcb3917525cb022879a0130433900b3330375efbefe468cbe761b
 SRS-GW-001|01-hybrid-can-gateway/include/aegis_frame_abi.h|s_aegis_frame_ctx|2ac7075ddb7cf365bf98f7f26602e9b323db5c7cbc7f6bd8e3408fee9f7acf40
 SRS-GW-001|01-hybrid-can-gateway/src/aegis_abi_check.c|aegis_frame_ctx_init|0d8232d7480476b118973bb391198d8cab113267e36ec1a6508247640f596b03
 SRS-GW-002|01-hybrid-can-gateway/src/aegis_abi_check.c|aegis_frame_validate_bounds|e4111a94d92650e160d0b72350bcce0ad2cfad06503d77b98d4d5b9a5d2f70c5
@@ -11,10 +12,12 @@ SRS-GW-005|01-hybrid-can-gateway/src/aegis_rt_exec.c|aegis_rt_lock_and_pin|9bf13
 SRS-GW-006|01-hybrid-can-gateway/src/aegis_rt_exec.c|aegis_gw_step_frame|986cbcc0b54fe019e039e0b582de69b9f07a9e1ef460d466f9c2996c2a8ead77
 SRS-GW-007|01-hybrid-can-gateway/src/aegis_rt_exec.c|aegis_gw_check_antireplay|9d6f81d062e83e7b1394033677819e4cc4a878f73ae63a8d189ba7d3b4c06870
 SRS-GW-008|01-hybrid-can-gateway/src/aegis_rt_exec.c|aegis_gw_poll_cycle|019fa2529e820cbaab8c70e48bdece63970aa7c0fe5fb33d9e67cb7da2e74202
+SRS-GW-009|01-hybrid-can-gateway/src/aegis_rt_exec.c|aegis_load_hmac_key_file|b514721ec2d261e84e72ead87fac22128b91bf255a2f44cb5bc1d74fd8319eba
 SRS-HIL-001|02-hil-hvbms-sim/include/hvbms_safety_fsm.hpp|step_safety_fsm|b4ef7e80831534a24a63bd50b94f09482fec4f357e88c74d37e84085f04b88ca
 SRS-HIL-002|02-hil-hvbms-sim/src/hvbms_plant.cpp|HvBmsPlant::tick_1khz|1f88d276125ad191630102713093c856856c5c037a466bb07517584eb7bd3070
 SRS-HUMS-001|03-lockfree-hums/include/spsc_ring.hpp|try_push|a2530fb43e55fda58ef5a2b7d2938ae587c059a788ec95fd3fd7d770f0a77633
 SRS-HUMS-002|03-lockfree-hums/src/q15_ekf.cpp|Q15AnomalyFilter::step|f695be43cce4659480b81a57b72800268445c4022b4955de998c0577ead63a0b
+SRS-HUMS-003|03-lockfree-hums/src/main_hums_daemon.cpp|run_hums_loop|f41b60c69537ecb1a6e186bdd9ff88c6ed79701b56c093d84af70e82f79696b6
 SRS-TRACE-001|05-trace-s1000d-cli/src/s1000d.rs|verify_traceability|c9735b7b891fbf249608121a90314c41d5f91385cdaf173236581a8cc136aece
 SRS-TRACE-002|05-trace-s1000d-cli/src/s1000d.rs|verify_trace_lock|244ea22a6d1d72dc7983bdb834564503e8747d37e46c75d66459a6a7b7d6ac1b
 SRS-TRACE-003|05-trace-s1000d-cli/src/s1000d.rs|verify_s1000d_brex|a8debb10ebafa70618586bb78485c46e4e20e2e5b362fdaab7abaa8f9f9f56c7
