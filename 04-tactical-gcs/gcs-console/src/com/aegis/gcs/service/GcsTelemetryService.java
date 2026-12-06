@@ -57,6 +57,7 @@ public final class GcsTelemetryService implements AutoCloseable {
                 DataInputStream in = new DataInputStream(socket.getInputStream());
                 OutputStream out = socket.getOutputStream();
                 byte[] wireBuf = new byte[Crc32cCodec.PACKET_SIZE];
+                boolean safeStateDispatched = false;
 
                 while (ingested < maxFrames) {
                     try {
@@ -69,13 +70,18 @@ public final class GcsTelemetryService implements AutoCloseable {
                     ingested++;
 
                     if (frame.hasActiveHazard()) {
-                        byte[] safePkt = buildCommandPacket(
-                                TelemetryFrameDto.MSG_TC_SAFE_STATE,
-                                frame.seq() + 1L,
-                                frame.faultMask(),
-                                frame.timestampMs());
-                        out.write(safePkt);
-                        out.flush();
+                        if (!safeStateDispatched) {
+                            byte[] safePkt = buildCommandPacket(
+                                    TelemetryFrameDto.MSG_TC_SAFE_STATE,
+                                    frame.seq() + 1L,
+                                    frame.faultMask(),
+                                    frame.timestampMs());
+                            out.write(safePkt);
+                            out.flush();
+                            safeStateDispatched = true;
+                        }
+                    } else {
+                        safeStateDispatched = false;
                     }
                 }
             }

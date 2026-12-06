@@ -1,6 +1,6 @@
 SRS-GCS-001|04-tactical-gcs/tmtc-daemon/src/aegis_crc32c.c|aegis_crc32c|37c5c8613829d1a583ba1163a1bf24e220dc59dfc889034c650cc675aa6deb54
 SRS-GCS-002|04-tactical-gcs/tmtc-daemon/src/aegis_tmtc_epoll.c|aegis_tmtc_epoll_poll_once|2889c6ff9f1a12b8bdb9c6aa8286b13d4358cb81ada3b5ee53aa863414d55f17
-SRS-GCS-003|04-tactical-gcs/gcs-console/src/com/aegis/gcs/service/GcsTelemetryService.java|ingestSession|91fde4d0e0f7a04b7c8f0031faa3f59e609a2ef26d6cd5ca78a953e78df8d988
+SRS-GCS-003|04-tactical-gcs/gcs-console/src/com/aegis/gcs/service/GcsTelemetryService.java|ingestSession|c68d07c4edb38858a8010e5168b0b125388e54307538cd1ec29bb772258b9013
 SRS-GCS-004|04-tactical-gcs/gcs-console/src/com/aegis/gcs/service/GcsTelemetryService.java|sendResetCommand|b6a2cd518a7bcb3917525cb022879a0130433900b3330375efbefe468cbe761b
 SRS-GW-001|01-hybrid-can-gateway/include/aegis_frame_abi.h|s_aegis_frame_ctx|2ac7075ddb7cf365bf98f7f26602e9b323db5c7cbc7f6bd8e3408fee9f7acf40
 SRS-GW-001|01-hybrid-can-gateway/src/aegis_abi_check.c|aegis_frame_ctx_init|0d8232d7480476b118973bb391198d8cab113267e36ec1a6508247640f596b03
@@ -17,7 +17,7 @@ SRS-HIL-001|02-hil-hvbms-sim/include/hvbms_safety_fsm.hpp|step_safety_fsm|b4ef7e
 SRS-HIL-002|02-hil-hvbms-sim/src/hvbms_plant.cpp|HvBmsPlant::tick_1khz|1f88d276125ad191630102713093c856856c5c037a466bb07517584eb7bd3070
 SRS-HUMS-001|03-lockfree-hums/include/spsc_ring.hpp|try_push|a2530fb43e55fda58ef5a2b7d2938ae587c059a788ec95fd3fd7d770f0a77633
 SRS-HUMS-002|03-lockfree-hums/src/q15_ekf.cpp|Q15AnomalyFilter::step|f695be43cce4659480b81a57b72800268445c4022b4955de998c0577ead63a0b
-SRS-HUMS-003|03-lockfree-hums/src/main_hums_daemon.cpp|run_hums_loop|f41b60c69537ecb1a6e186bdd9ff88c6ed79701b56c093d84af70e82f79696b6
+SRS-HUMS-003|03-lockfree-hums/src/main_hums_daemon.cpp|run_hums_loop|883842f79e5c1aa63ed3c0257da9e33cf46ac01755b2e752415b149fe7be850f
 SRS-TRACE-001|05-trace-s1000d-cli/src/s1000d.rs|verify_traceability|c9735b7b891fbf249608121a90314c41d5f91385cdaf173236581a8cc136aece
 SRS-TRACE-002|05-trace-s1000d-cli/src/s1000d.rs|verify_trace_lock|244ea22a6d1d72dc7983bdb834564503e8747d37e46c75d66459a6a7b7d6ac1b
 SRS-TRACE-003|05-trace-s1000d-cli/src/s1000d.rs|verify_s1000d_brex|a8debb10ebafa70618586bb78485c46e4e20e2e5b362fdaab7abaa8f9f9f56c7

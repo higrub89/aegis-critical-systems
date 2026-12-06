@@ -221,10 +221,10 @@ The comparison executes in identical CPU cycle counts regardless of byte match p
 | **ThreadSanitizer (`TSan`)** | Zero Data Races in Lock-Free SPSC | **0 data races** detected in multithreaded stress testing | **PASS** |
 | **Rust Panic-Free Gate (`nm -u`)** | `no_std` Determinism | **0 `core::panicking` symbols** in `libaegis_parser.a` | **PASS** |
 | **ELF Footprint Budget Gate** | Static `.text`/`.data`/`.bss` Limits | **`aegis_parser`: 4538 B `.text`, 0 B `.data`/`.bss`**; all 4 daemons within budget | **PASS** |
-| **HUMS Latency / WCET Gate** | Sub-Microsecond Edge Execution | **$p50 = 50\ \text{ns}$, $p99 = 52\ \text{ns}$** ($N = 10,000$; CI gate $\le 2/5\ \mu\text{s}$) | **PASS** |
+| **HUMS Latency / WCET Gate** | Sub-Microsecond Edge Execution | **$p50 = 51\ \text{ns}$, $p99 = 60\ \text{ns}$** ($N = 10,000$; CI gate $\le 2/5\ \mu\text{s}$) | **PASS** |
 | **S1000D Issue 5.0 XML Validation** | XSD Schema & BREX Compliance | **5/5 XML Data Modules validated** via `xmllint --schema` + `verify_s1000d_brex` | **PASS** |
 | **DO-178C / DO-330 Traceability Lockfile** | Cryptographic Integrity | **21/21 requirements verified** across 23 source links (`trace.lock`) | **PASS** |
-| **Production Line Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **80.48%** (`1493/1855` production lines; CI gate $\ge 80\%$) | **PASS** |
+| **Production Line Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **80.44%** (`1493/1856` production lines; CI gate $\ge 80\%$) | **PASS** |
 | **Static Quality & Format Gate** | `rustfmt`, `clippy`, `javac -Werror`, Git | **0 warnings / 0 formatting diffs / clean index** | **PASS** |
 | **Live SocketCAN `vcan0` Harness** | Multi-Daemon Closed Loop | **Passed** (`aegis_hil_sim`, `aegis_gateway_node`, `aegis_hums_daemon`, `aegis_tmtc_daemon`, `TacticalGcsApp` with kernel `CAN_RAW_FILTER`) | **PASS** |
 
@@ -330,4 +330,4 @@ aegis-critical-systems/
 | **Phase 6** | Live `vcan0` multi-daemon harness, full S1000D XSD/BREX validation, ELF size & WCET CI gates | **DONE** |
 | **Phase 7** | DO-330 `aegis-trace` qualification (`SRS-TRACE-001`), `gcov` coverage threshold gate, static format/hygiene gates (`v1.0.1`) | **DONE** |
 | **Phase 8** | FFI alignment & HMAC key zeroization, `SRS-GW-008` polling quota, `epoll` SHM resync, deterministic `Cargo.lock` (`v1.1.0`) | **DONE** |
-| **Phase 9** | Live `aegis_hums_daemon` + `DTC-0x302`, bidirectional `TC_RESET`, `--key-file` DO-326A provisioning, `>= 80%` `gcov` gate (`v1.2.0`) | **DONE** |
+| **Phase 9** | Live `aegis_hums_daemon` + `DTC-0x302`, bidirectional `TC_RESET`, `--key-file` DO-326A provisioning, `>= 80%` `gcov` gate (`v1.2.1`) | **DONE** |

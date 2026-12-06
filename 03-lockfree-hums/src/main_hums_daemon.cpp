@@ -135,7 +135,8 @@ HumsDaemonStats run_hums_loop(t_aegis_tmtc_shm             *shm,
         {
             last_ts_ns = ts_ns;
             if (!baseline_armed && tel.pack_voltage_mv > 0U
-                && (tel.contactor_state == 2U || tel.fault_mask != 0U))
+                && ((tel.contactor_state == 2U && tel.pack_current_ma != 0)
+                    || tel.fault_mask != 0U))
             {
                 baseline_armed = true;
             }

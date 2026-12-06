@@ -2,6 +2,13 @@
 
 All notable engineering milestones for **AEGIS Critical Systems** are documented in this file.
 
+## [1.2.1] - 2026-12-06
+
+### Live SocketCAN (`vcan0`) HUMS & GCS Stability Fix
+- Gated `aegis_hums_daemon` baseline arming in `03-lockfree-hums/src/main_hums_daemon.cpp` on active propulsion load (`contactor_state == 2 && pack_current_ma != 0`) so the `HvBmsPlant` `Precharge -> Operational` transition tick (`I=0, V=420000 -> 417750 mV`) cannot trigger a false-positive `DTC-0x302`.
+- Made `TC_SAFE_STATE` dispatch edge-triggered per hazard episode in `GcsTelemetryService.ingestSession` (`04-tactical-gcs/gcs-console/src/com/aegis/gcs/service/GcsTelemetryService.java`) to eliminate redundant TCP `EPOLLIN` wakeups during latched hazards.
+- Updated `requirements/trace.lock` and synchronized release metadata to `1.2.1`.
+
 ## [1.2.0] - 2026-12-06
 
 ### Live HUMS Daemon, Closed-Loop TC_RESET & DO-326A Key Provisioning (Phase 9)

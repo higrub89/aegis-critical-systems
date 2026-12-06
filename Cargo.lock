@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "aegis-parser"
-version = "1.2.0"
+version = "1.2.1"
 
 [[package]]
 name = "aegis-trace"
-version = "1.2.0"
+version = "1.2.1"

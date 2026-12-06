@@ -146,6 +146,26 @@ int test_q15_anomaly_inference() noexcept
     {
         return 2;
     }
+
+    /* Validate live 1 kHz HIL ramp calibration (0 false positives across 895 nominal ms) */
+    const aegis::hums::Q15FilterConfig live_cfg {
+        3277, 150, 417750, 50000, 250, 400
+    };
+    aegis::hums::Q15AnomalyFilter live_filter(live_cfg);
+    for (int tick = 0; tick < 895; ++tick)
+    {
+        const std::int16_t temp_dc = (tick < 500) ? 250 : 251;
+        const t_aegis_telemetry_data nom {417750U, 50000, temp_dc, 2U, 0U};
+        if (live_filter.step(nom).anomaly_detected != 0U)
+        {
+            return 3;
+        }
+    }
+    const t_aegis_telemetry_data runaway {417750U, 50000, 253, 2U, 0x01U};
+    if (live_filter.step(runaway).anomaly_detected != 1U)
+    {
+        return 4;
+    }
     return 0;
 }
 
