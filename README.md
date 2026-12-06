@@ -69,6 +69,9 @@ flowchart TD
     FAULT ==>|CAN-FD Wire Frames<br/>48 Bytes @ 1 kHz| KFILTER
     SCHED ==>|POSIX Shared Memory<br/>64-Byte Atomic Snapshot| SPSC
     SCHED ==>|POSIX Shared Memory<br/>64-Byte Atomic Snapshot| TMTC
+    Q15 -.->|hums_last_dtc 0x0302<br/>fault_mask bit 0x04| TMTC
+    GCS_SRV -.->|TC_SAFE_STATE / TC_RESET<br/>32B CRC-32C Frame| TMTC
+    TMTC -.->|tc_safe_state_req / tc_reset_req<br/>SHM Recovery Latch| SCHED
     TRACE -.->|Verification Gate| GW
     TRACE -.->|Verification Gate| HIL
     TRACE -.->|Verification Gate| HUMS
@@ -84,7 +87,7 @@ flowchart TD
 * **Deterministic Execution:** Configured with `mlockall(MCL_CURRENT | MCL_FUTURE)`, `SCHED_FIFO` priority, and dedicated CPU core affinity.
 * **Kernel SocketCAN Filtering:** Features `aegis_can_set_filter` to configure `SOL_CAN_RAW` hardware/protocol acceptance masks (`CAN_RAW_FILTER`), dropping non-propulsion frames inside the kernel network stack before waking user space.
 * **Zero-Heap Rust FFI:** Exports static archive `libaegis_parser.a` compiled under `no_std` with `#![forbid(unsafe_code)]`. Audited via `nm -u` to guarantee **zero panicking or allocation symbols** (`memcpy` being the sole external symbol).
-* **Anti-Replay Protection:** Enforces strict monotonic sequence checks (`SRS-GW-007`). Three consecutive authentication failures or replayed sequence numbers automatically latch the gateway into `AEGIS_GW_SAFE_STATE`.
+* **Anti-Replay & Key Provisioning:** Enforces strict monotonic sequence checks (`SRS-GW-007`) latching `AEGIS_GW_SAFE_STATE` after 3 consecutive auth/replay failures, and supports DO-326A external HMAC key provisioning (`--key-file` / `--strict-key`, `O_NOFOLLOW`, `0600`, `aegis_zeroize`, `SRS-GW-009`).
 
 ### Subsystem 02: HV-BMS & Propulsion HIL Digital Twin (`02-hil-hvbms-sim`)
 * **Role:** High-Voltage Battery Management System and plant simulator executing at 1 kHz.
@@ -96,12 +99,12 @@ flowchart TD
 * **Role:** Health and Usage Monitoring System with sub-microsecond anomaly detection.
 * **Wait-Free SPSC Ring Buffer:** Circular queue parameterized on power-of-two capacity. Utilizes `alignas(64)` cache-line separation on head and tail atomic cursors and `std::memory_order_acquire` / `std::memory_order_release` barriers. Contains zero locks and zero system calls on the push/pop hot path.
 * **Q15 Fixed-Point Extended Kalman Filter:** Operates completely in integer fixed-point arithmetic (`int16_t` with $1.0 = 32767$), eliminating floating-point rounding divergence and non-deterministic FPU exceptions across architectures.
-* **Dynamic Allocation Trap:** Integration harness wraps `malloc`, `calloc`, and `realloc` (`-Wl,--wrap=malloc`). If dynamic allocation occurs while the HUMS filter is armed, the process immediately raises `SIGABRT`.
+* **Live Daemon & Dynamic Allocation Trap:** Standalone `aegis_hums_daemon` (`SRS-HUMS-003`) consumes SHM snapshots into the static `.bss` SPSC ring and Q15 EKF, publishing `DTC-0x302` back to SHM. Both `aegis_hums_daemon` and `aegis_hums_bench` wrap `malloc`, `calloc`, and `realloc` (`-Wl,--wrap=malloc`), raising `SIGABRT` on any post-init heap allocation.
 
 ### Subsystem 04: Tactical Ground Control Station & TM/TC Node (`04-tactical-gcs`)
 * **Role:** High-reliability telemetry distribution and ground station command terminal.
 * **Embedded TM/TC Daemon:** C17 `epoll` multiplexer reading atomic 64-byte snapshots from POSIX shared memory (`/aegis_tmtc_shm`). Frames telemetry into 32-byte binary datagrams protected by Castagnoli CRC-32C with hardware SSE4.2 acceleration (`__builtin_ia32_crc32di`) and table fallback.
-* **Tactical GCS Console (Java 21 LTS):** Clean architecture leveraging Java Record DTOs (`TelemetryFrameDto`), DAO persistence layer (`SqliteCliAuditDao`), and Virtual Thread concurrency (`Executors.newVirtualThreadPerTaskExecutor()`). On detection of hazardous telemetry flags (`0x01` Over-Voltage, `0x04` Over-Temperature), it auto-dispatches emergency `TC_SAFE_STATE` commands.
+* **Tactical GCS Console (Java 21 LTS):** Clean architecture leveraging Java Record DTOs (`TelemetryFrameDto`), DAO persistence layer (`SqliteCliAuditDao`), and Virtual Thread concurrency (`Executors.newVirtualThreadPerTaskExecutor()`). On detection of hazardous telemetry flags (`0x01` Over-Temperature `DTC-0x202`, `0x02` Over-Current `DTC-0x201`, `0x04` HUMS Q15 Anomaly `DTC-0x302`), it auto-dispatches edge-triggered `TC_SAFE_STATE` commands and supports ground recovery via `--send-reset` (`TC_RESET`, `SRS-GCS-004`).
 
 ### Subsystem 05: DO-178C $\leftrightarrow$ S1000D Traceability Compiler (`05-trace-s1000d-cli`)
 * **Role:** Static analysis toolchain enforcing bidirectional requirement verification and technical documentation emission.
@@ -259,7 +262,7 @@ make sanitizers
 make coverage
 
 # 6. Run end-to-end multi-process verification pipeline
-# (Starts C17 epoll daemon, feeds simulated telemetry, verifies Java GCS & SQLite audit)
+# (Starts C17 epoll + HUMS daemons, feeds HIL/Gateway telemetry, verifies Java GCS, TC_RESET & SQLite DTCs)
 ./scripts/test_e2e_pipeline.sh
 
 # 7. Run live SocketCAN vcan0 multi-daemon integration harness
