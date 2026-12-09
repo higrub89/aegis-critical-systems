@@ -67,10 +67,10 @@ flowchart TD
     end
 
     FAULT ==>|CAN-FD Wire Frames<br/>48 Bytes @ 1 kHz| KFILTER
-    SCHED ==>|POSIX Shared Memory<br/>64-Byte Atomic Snapshot| SPSC
-    SCHED ==>|POSIX Shared Memory<br/>64-Byte Atomic Snapshot| TMTC
-    Q15 -.->|hums_last_dtc 0x0302<br/>fault_mask bit 0x04| TMTC
-    GCS_SRV -.->|TC_SAFE_STATE / TC_RESET<br/>32B CRC-32C Frame| TMTC
+    SCHED ==>|POSIX Shared Memory<br/>192-Byte 3-Cache-Line Bus| SPSC
+    SCHED ==>|POSIX Shared Memory<br/>192-Byte 3-Cache-Line Bus| TMTC
+    Q15 -.->|hums_last_dtc 0x0302<br/>Epoch-Matched Bit 0x04| TMTC
+    GCS_SRV -.->|TC_SAFE_STATE / TC_RESET<br/>32B CRC-32C + TM_ACK| TMTC
     TMTC -.->|tc_safe_state_req / tc_reset_req<br/>SHM Recovery Latch| SCHED
     TRACE -.->|Verification Gate| GW
     TRACE -.->|Verification Gate| HIL
@@ -139,29 +139,38 @@ The FFI boundary between C17 and Rust `no_std` is aligned to 64 bytes and sized 
 +---------------------------------------------------------------------------------+
 ```
 
-### 64-Byte POSIX Shared Memory Bus Snapshot (`t_aegis_tmtc_shm`)
-Seqlock-protected atomic inter-process bridge linking the C17 cyclic executive, lock-free HUMS, and the TM/TC epoll daemon. Exactly one cache line in size.
+### 192-Byte 3-Cache-Line POSIX Shared Memory Bus (`t_aegis_tmtc_shm`)
+Multi-writer, zero-false-sharing inter-process bridge linking the C17 cyclic executive (Line 0), lock-free HUMS daemon (Line 1), and TM/TC epoll daemon (Line 2) across three dedicated `alignas(64)` cache lines.
 
 ```text
 +---------------------------------------------------------------------------------+
-| Offset 0x00 - 0x3F (64 Bytes): Single Cache Line POSIX SHM Snapshot             |
+| Offset 0x00 - 0x3F (64 Bytes): Cache Line 0 — Gateway Single-Writer Seqlock     |
 | [0x00..0x03] seq_lock (uint32_t even/odd seqlock; odd = writer update active)   |
 | [0x04..0x05] gw_mode (uint16_t: 0=INIT, 1=OPERATIONAL, 2=SAFE_STATE)            |
 | [0x06..0x07] last_dtc (uint16_t active diagnostic trouble code)                 |
-| [0x08..0x0B] tc_safe_state_req (uint32_t atomic ground command latch)           |
-| [0x0C..0x0F] tc_ack (uint32_t atomic command acknowledgment counter)            |
+| [0x08..0x0B] tc_ack (uint32_t atomic command acknowledgment counter)            |
+| [0x0C..0x0F] init_magic (0xAE615B05 creator readiness release fence)            |
 | [0x10..0x17] timestamp_ns (uint64_t monotonic nanoseconds)                      |
 | [0x18..0x1B] telemetry.pack_voltage_mv (uint32_t battery pack millivolts)       |
 | [0x1C..0x1F] telemetry.pack_current_ma (int32_t battery pack milliamperes)      |
 | [0x20..0x21] telemetry.max_cell_temp_dc (int16_t decidegrees Celsius, 0.1 C)    |
 | [0x22]       telemetry.contactor_state (uint8_t: 0=OPEN, 1=PRECHARGE, 2=CLOSED) |
 | [0x23]       telemetry.fault_mask (uint8_t bitfield: 0x01 OT, 0x02 OC, 0x04 HUMS)|
-| [0x24..0x27] tc_reset_req (uint32_t atomic ground recovery request counter)       |
-| [0x28..0x2B] hums_anomalies (uint32_t cumulative Q15 EKF anomaly counter)         |
-| [0x2C..0x2D] hums_last_dtc (uint16_t active HUMS DTC: 0x0301 overrun / 0x0302)    |
-| [0x2E..0x2F] hums_filtered_temp_q15 (int16_t Q15 filtered cell temperature)       |
-| [0x30..0x31] hums_filtered_volt_q15 (int16_t Q15 filtered pack voltage)           |
-| [0x32..0x3F] reserved_pad[14] (14 bytes tail padding to alignas(64))              |
+| [0x24..0x3F] gw_pad[28] (28 bytes padding to alignas(64))                       |
++---------------------------------------------------------------------------------+
+| Offset 0x40 - 0x7F (64 Bytes): Cache Line 1 — HUMS Single-Writer Seqlock        |
+| [0x40..0x43] hums_seq_lock (uint32_t HUMS seqlock)                              |
+| [0x44..0x47] hums_anomalies (uint32_t cumulative Q15 EKF anomaly counter)       |
+| [0x48..0x4B] hums_reset_epoch (uint32_t matched against tc_reset_req)           |
+| [0x4C..0x4D] hums_last_dtc (uint16_t active HUMS DTC: 0x0301 / 0x0302)          |
+| [0x4E..0x4F] hums_filtered_temp_q15 (int16_t Q15 filtered cell temperature)     |
+| [0x50..0x51] hums_filtered_volt_q15 (int16_t Q15 filtered pack voltage)         |
+| [0x52..0x7F] hums_pad[46] (46 bytes padding to alignas(64))                     |
++---------------------------------------------------------------------------------+
+| Offset 0x80 - 0xBF (64 Bytes): Cache Line 2 — TM/TC Ground Command Latches      |
+| [0x80..0x83] tc_safe_state_req (uint32_t atomic ground command latch)           |
+| [0x84..0x87] tc_reset_req (uint32_t monotonic ground recovery epoch counter)    |
+| [0x88..0xBF] tc_pad[56] (56 bytes padding to alignas(64))                       |
 +---------------------------------------------------------------------------------+
 ```
 
@@ -173,8 +182,9 @@ Compact, little-endian network datagram exchanged over TCP between the C17 epoll
 | Offset 0x00 - 0x1F (32 Bytes): Little-Endian TM/TC Datagram                     |
 | [0x00..0x03] magic (0xAE615001 little-endian sync preamble)                     |
 | [0x04]       version (uint8_t protocol version = 1)                             |
-| [0x05]       msg_type (uint8_t: 1=TM_TELEMETRY, 2=TC_SAFE_STATE, 3=TC_RESET)    |
-| [0x06..0x07] reserved (uint16_t alignment field = 0)                            |
+| [0x05]       msg_type (uint8_t: 1=TM_TELEMETRY, 2=TC_SAFE_STATE, 3=TC_RESET, 4=TM_ACK)|
+| [0x06]       gw_mode (uint8_t: 0=INIT, 1=OPERATIONAL, 2=SAFE_STATE)             |
+| [0x07]       reserved (uint8_t alignment field = 0)                             |
 | [0x08..0x0B] seq (uint32_t monotonic datagram sequence index)                   |
 | [0x0C..0x0F] pack_voltage_mv (uint32_t propulsion pack millivolts)              |
 | [0x10..0x13] pack_current_ma (int32_t propulsion pack milliamperes)             |
@@ -215,20 +225,20 @@ The comparison executes in identical CPU cycle counts regardless of byte match p
 | Verification Gate | Target Requirement | Measured Result | Status |
 | :--- | :--- | :--- | :---: |
 | **C17 / C++23 CTest Suite** | Unit & Integration Verification | **7/7 passed** (`abi_contract`, `rust_nostd_ffi`, `gateway_cyclic_exec`, `hil_fsm_closed_loop`, `hums_lockfree`, `hums_malloc_trap`, `tmtc_epoll_crc32c`) | **PASS** |
-| **Rust Workspace Tests** | `aegis-parser` & `aegis-trace` | **9/9 passed** (RFC 4231 vectors, FIPS 180-4 SHA-256, AST scanner, S1000D & BREX gate) | **PASS** |
-| **Java 21 Tactical GCS** | DAO/DTO, Virtual Threads, SQLite | **Passed** (`CRC-32C 0xE3069283`, multi-frame ingestion, emergency safe-state trip) | **PASS** |
-| **Memory Leak Audit (`Valgrind`)** | Zero Memory Leaks | **0 errors, 0 bytes leaked** across all test suites | **PASS** |
+| **Rust Workspace Tests** | `aegis-parser` & `aegis-trace` | **12/12 passed** (RFC 4231 cases 1/2/6/7, FIPS 180-4 SHA-256, state-machine AST scanner, per-FIP S1000D & BREX gate) | **PASS** |
+| **Java 21 Tactical GCS** | DAO/DTO, Virtual Threads, SQLite | **Passed** (`CRC-32C 0xE3069283`, CRC fault resilience, `TM_ACK`, emergency safe-state trip) | **PASS** |
+| **Memory Leak Audit (`Valgrind`)** | Zero Memory Leaks | **0 errors, 0 bytes leaked** across all 6 C/C++ test suites | **PASS** |
 | **Descriptor Audit (`Valgrind`)** | Zero Leaked File Descriptors | **0 leaked file descriptors** upon clean exit | **PASS** |
-| **Dynamic Allocation Trap** | Zero Heap Allocation in Hot Path | **Passed** (`--wrap={malloc,calloc,realloc}` SIGABRT trap verified empirically) | **PASS** |
+| **Dynamic Allocation Trap** | Zero Heap Allocation in Hot Path | **Passed** (`--wrap={malloc,calloc,realloc,posix_memalign,aligned_alloc}` SIGABRT trap verified empirically) | **PASS** |
 | **Sanitizers (`ASan` + `UBSan`)** | Memory Bounds & UB Freedom | **0 violations** detected across C17 and C++23 suites | **PASS** |
 | **ThreadSanitizer (`TSan`)** | Zero Data Races in Lock-Free SPSC | **0 data races** detected in multithreaded stress testing | **PASS** |
-| **Rust Panic-Free Gate (`nm -u`)** | `no_std` Determinism | **0 `core::panicking` symbols** in `libaegis_parser.a` | **PASS** |
-| **ELF Footprint Budget Gate** | Static `.text`/`.data`/`.bss` Limits | **`aegis_parser`: 4538 B `.text`, 0 B `.data`/`.bss`**; all 4 daemons within budget | **PASS** |
-| **HUMS Latency / WCET Gate** | Sub-Microsecond Edge Execution | **$p50 = 51\ \text{ns}$, $p99 = 60\ \text{ns}$** ($N = 10,000$; CI gate $\le 2/5\ \mu\text{s}$) | **PASS** |
-| **S1000D Issue 5.0 XML Validation** | XSD Schema & BREX Compliance | **5/5 XML Data Modules validated** via `xmllint --schema` + `verify_s1000d_brex` | **PASS** |
-| **DO-178C / DO-330 Traceability Lockfile** | Cryptographic Integrity | **21/21 requirements verified** across 23 source links (`trace.lock`) | **PASS** |
-| **Production Line Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **80.44%** (`1493/1856` production lines; CI gate $\ge 80\%$) | **PASS** |
-| **Static Quality & Format Gate** | `rustfmt`, `clippy`, `javac -Werror`, Git | **0 warnings / 0 formatting diffs / clean index** | **PASS** |
+| **Rust Panic-Free Gate (`nm -u`)** | `no_std` Determinism | **0 `core::panicking`/alloc symbols** in `libaegis_parser.a` (enforced failing gate) | **PASS** |
+| **ELF Footprint Budget Gate** | Static `.text`/`.data`/`.bss` Limits | **`aegis_parser`: 4626 B `.text`, 0 B `.data`/`.bss`**; all 9 targets within budget | **PASS** |
+| **HUMS Latency / WCET Gate** | Sub-Microsecond Edge Execution | **$p50 = 49\ \text{ns}$, $p99 = 59\ \text{ns}$** ($N = 10,000$; CI gate $\le 2/5\ \mu\text{s}$) | **PASS** |
+| **S1000D Issue 5.0 XML Validation** | XSD Schema & BREX Compliance | **5/5 XML Data Modules validated** via `xmllint --nonet --schema` + per-FIP `verify_s1000d_brex` | **PASS** |
+| **DO-178C / DO-330 Traceability Lockfile** | Cryptographic Integrity | **21/21 requirements verified** across 27 named symbol links (`trace.lock`) | **PASS** |
+| **Production Line & Branch Coverage (`gcov`)** | DO-178C Coverage Threshold Gate | **80.39% lines** (`1722/2142`) & **87.56% branches** (`1098/1254`; CI gate $\ge 80\%$) | **PASS** |
+| **Static Quality & Format Gate** | `rustfmt`, `clippy`, GCC `-fanalyzer`, `javac -Werror` | **0 warnings / 0 analyzer violations / clean Git index** | **PASS** |
 | **Live SocketCAN `vcan0` Harness** | Multi-Daemon Closed Loop | **Passed** (`aegis_hil_sim`, `aegis_gateway_node`, `aegis_hums_daemon`, `aegis_tmtc_daemon`, `TacticalGcsApp` with kernel `CAN_RAW_FILTER`) | **PASS** |
 
 ---
@@ -334,3 +344,4 @@ aegis-critical-systems/
 | **Phase 7** | DO-330 `aegis-trace` qualification (`SRS-TRACE-001`), `gcov` coverage threshold gate, static format/hygiene gates (`v1.0.1`) | **DONE** |
 | **Phase 8** | FFI alignment & HMAC key zeroization, `SRS-GW-008` polling quota, `epoll` SHM resync, deterministic `Cargo.lock` (`v1.1.0`) | **DONE** |
 | **Phase 9** | Live `aegis_hums_daemon` + `DTC-0x302`, bidirectional `TC_RESET`, `--key-file` DO-326A provisioning, `>= 80%` `gcov` gate (`v1.2.1`) | **DONE** |
+| **Phases 10–12** | 3-cache-line 192B SHM & HUMS epoch, FSM precharge safety, `q15_ekf` 64-bit clamping, `TM_ACK`, `aegis-trace` state-machine lexer/BREX, `-fanalyzer` & strict `nm -u` gates (`v1.3.0`) | **DONE** |

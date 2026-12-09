@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(aegis_critical_systems
-    VERSION 1.2.1
+    VERSION 1.3.0
     DESCRIPTION "Deterministic Mixed-Language Architecture for Mission-Critical Telemetry & HIL"
     LANGUAGES C CXX
 )
@@ -160,36 +160,46 @@ target_compile_options(aegis_hums_core PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:${AEGIS_CXX_FLAGS}>
     $<$<COMPILE_LANGUAGE:C>:${AEGIS_C_FLAGS}>
     -ffunction-sections -fdata-sections
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc>
 )
 
 add_executable(aegis_hums_bench
     03-lockfree-hums/src/main_hums_bench.cpp
 )
 target_link_libraries(aegis_hums_bench PRIVATE aegis_hums_core)
-target_compile_options(aegis_hums_bench PRIVATE ${AEGIS_CXX_FLAGS})
+target_compile_options(aegis_hums_bench PRIVATE
+    ${AEGIS_CXX_FLAGS}
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc>
+)
 target_link_options(aegis_hums_bench PRIVATE
     -Wl,--gc-sections
-    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc>
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=aligned_alloc>
 )
 
 add_executable(aegis_hums_daemon
     03-lockfree-hums/src/main_hums_daemon.cpp
 )
 target_link_libraries(aegis_hums_daemon PRIVATE aegis_hums_core)
-target_compile_options(aegis_hums_daemon PRIVATE ${AEGIS_CXX_FLAGS})
+target_compile_options(aegis_hums_daemon PRIVATE
+    ${AEGIS_CXX_FLAGS}
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc>
+)
 target_link_options(aegis_hums_daemon PRIVATE
     -Wl,--gc-sections
-    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc>
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=aligned_alloc>
 )
 
 add_executable(test_lockfree_hums
     03-lockfree-hums/src/test_lockfree_hums.cpp
 )
 target_link_libraries(test_lockfree_hums PRIVATE aegis_hums_core Threads::Threads)
-target_compile_options(test_lockfree_hums PRIVATE ${AEGIS_CXX_FLAGS})
+target_compile_options(test_lockfree_hums PRIVATE
+    ${AEGIS_CXX_FLAGS}
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-fno-builtin-malloc -fno-builtin-calloc -fno-builtin-realloc>
+)
 target_link_options(test_lockfree_hums PRIVATE
     -Wl,--gc-sections
-    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc>
+    $<$<BOOL:${AEGIS_ENABLE_MALLOC_TRAP}>:-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=aligned_alloc>
 )
 add_test(NAME hums_lockfree_verification COMMAND test_lockfree_hums)
 
@@ -204,7 +214,7 @@ if(AEGIS_ENABLE_MALLOC_TRAP)
     )
     target_link_options(test_malloc_trap PRIVATE
         -Wl,--gc-sections
-        -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc
+        -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=aligned_alloc
     )
     add_test(NAME hums_malloc_trap_verification COMMAND test_malloc_trap)
 endif()
