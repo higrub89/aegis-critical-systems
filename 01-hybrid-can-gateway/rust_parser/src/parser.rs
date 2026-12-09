@@ -131,6 +131,12 @@ pub fn parse_and_authenticate_frame(
     ctx: &mut AegisFrameCtx,
     key: &[u8],
 ) -> Result<AegisTelemetryData, u16> {
+    ctx.status_flags &= !(AEGIS_STATUS_VALID_LEN
+        | AEGIS_STATUS_AUTH_OK
+        | AEGIS_STATUS_PARSED_OK
+        | AEGIS_STATUS_FAULT_ACTIVE);
+    ctx.dtc_code = AEGIS_DTC_NONE;
+
     let payload_len = usize::from(ctx.raw_frame.len);
     if !(12..=64).contains(&payload_len) {
         ctx.status_flags |= AEGIS_STATUS_FAULT_ACTIVE;

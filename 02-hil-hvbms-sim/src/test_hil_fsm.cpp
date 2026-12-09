@@ -18,20 +18,85 @@ namespace
 
 int test_fsm_wcet_latency() noexcept
 {
-    const std::uint64_t t0 = aegis_monotonic_ns();
-    aegis::hil::BmsState s = aegis::hil::BmsState::Operational;
-    s = aegis::hil::step_safety_fsm(s, aegis::hil::BmsEvent::FaultCritical);
-    const std::uint8_t  contactor = aegis::hil::contactor_for_state(s);
-    const std::uint64_t t1 = aegis_monotonic_ns();
+    volatile aegis::hil::BmsState in_state = aegis::hil::BmsState::Operational;
+    volatile aegis::hil::BmsEvent in_event = aegis::hil::BmsEvent::FaultCritical;
+    std::uint64_t                 max_ns = 0ULL;
 
-    if (s != aegis::hil::BmsState::SafeState || contactor != 0U)
+    for (int i = 0; i < 16; ++i)
+    {
+        const aegis::hil::BmsState cur_s = in_state;
+        const aegis::hil::BmsEvent cur_e = in_event;
+        const std::uint64_t        t0 = aegis_monotonic_ns();
+        const aegis::hil::BmsState next_s = aegis::hil::step_safety_fsm(cur_s, cur_e);
+        const std::uint8_t         contactor = aegis::hil::contactor_for_state(next_s);
+        const std::uint64_t        t1 = aegis_monotonic_ns();
+
+        if (next_s != aegis::hil::BmsState::SafeState || contactor != 0U)
+        {
+            return 1;
+        }
+        const std::uint64_t dt = (t1 >= t0) ? (t1 - t0) : 0ULL;
+        if (dt > max_ns)
+        {
+            max_ns = dt;
+        }
+    }
+    /* Requirement: Safe-State transition strictly < 500 us (500,000 ns) */
+    if (max_ns >= 500000ULL)
+    {
+        return 2;
+    }
+    return 0;
+}
+
+int test_fsm_precharge_safety_and_plant_bounds() noexcept
+{
+    /* OverTempWarn during Init or Precharge must never close the HV contactor */
+    const aegis::hil::BmsState s_init =
+        aegis::hil::step_safety_fsm(aegis::hil::BmsState::Init, aegis::hil::BmsEvent::OverTempWarn);
+    const aegis::hil::BmsState s_pre = aegis::hil::step_safety_fsm(
+        aegis::hil::BmsState::Precharge, aegis::hil::BmsEvent::OverTempWarn);
+    if (s_init != aegis::hil::BmsState::SafeState || aegis::hil::contactor_for_state(s_init) != 0U)
     {
         return 1;
     }
-    /* Requirement: Safe-State transition strictly < 500 us (500,000 ns) */
-    if ((t1 - t0) >= 500000ULL)
+    if (s_pre != aegis::hil::BmsState::SafeState || aegis::hil::contactor_for_state(s_pre) != 0U)
     {
         return 2;
+    }
+
+    /* OverCurrentSurge must trip SafeState and latch fault bit 0x02 */
+    const aegis::hil::PlantConfig cfg {
+        420000U, 50U, 80000, 250, 500, 600, {0U, 0U}
+    };
+    aegis::hil::HvBmsPlant oc_plant(cfg);
+    for (int i = 0; i < 4; ++i)
+    {
+        oc_plant.tick_1khz();
+    }
+    oc_plant.set_fault_mode(aegis::hil::FaultMode::OverCurrentSurge);
+    oc_plant.tick_1khz();
+    if (oc_plant.state() != aegis::hil::BmsState::SafeState
+        || (oc_plant.fault_mask() & 0x02U) == 0U || oc_plant.pack_current_ma() != 0)
+    {
+        return 3;
+    }
+
+    /* Sustained ThermalRunaway (20,000 ticks) must saturate cleanly without int16 wrap */
+    aegis::hil::HvBmsPlant th_plant(cfg);
+    for (int i = 0; i < 4; ++i)
+    {
+        th_plant.tick_1khz();
+    }
+    th_plant.set_fault_mode(aegis::hil::FaultMode::ThermalRunaway);
+    for (int i = 0; i < 20000; ++i)
+    {
+        th_plant.tick_1khz();
+    }
+    if (th_plant.state() != aegis::hil::BmsState::SafeState || th_plant.cell_temp_dc() <= 0
+        || th_plant.cell_temp_dc() > 2000)
+    {
+        return 4;
     }
     return 0;
 }
@@ -188,6 +253,12 @@ int main()
     if (rc != 0)
     {
         std::fprintf(stderr, "[FAIL] test_fsm_wcet_latency: %d\n", rc);
+        return 1;
+    }
+    rc = test_fsm_precharge_safety_and_plant_bounds();
+    if (rc != 0)
+    {
+        std::fprintf(stderr, "[FAIL] test_fsm_precharge_safety_and_plant_bounds: %d\n", rc);
         return 1;
     }
     rc = test_thermal_runaway_physics();

@@ -6,10 +6,13 @@
  * ========================================================================== */
 
 #include "hvbms_plant.hpp"
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <sys/prctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,6 +24,24 @@ volatile std::sig_atomic_t g_hil_stop = 0;
 void handle_sig(int /*signum*/) noexcept
 {
     g_hil_stop = 1;
+}
+
+bool parse_u32_arg(const char *arg, std::uint32_t &out) noexcept
+{
+    if (arg == nullptr || arg[0] < '0' || arg[0] > '9')
+    {
+        return false;
+    }
+    errno = 0;
+    char               *endptr = nullptr;
+    const unsigned long val = std::strtoul(arg, &endptr, 10);
+    if (errno == ERANGE || endptr == arg || *endptr != '\0'
+        || val > static_cast<unsigned long>(std::numeric_limits<std::uint32_t>::max()))
+    {
+        return false;
+    }
+    out = static_cast<std::uint32_t>(val);
+    return true;
 }
 
 void add_ns(struct timespec &ts, std::uint64_t add) noexcept
@@ -65,14 +86,11 @@ int main(int argc, char **argv)
         }
         else if (std::strcmp(argv[i], "--cycles") == 0 && (i + 1) < argc)
         {
-            char *endptr = nullptr;
-            const unsigned long val = std::strtoul(argv[++i], &endptr, 10);
-            if (*endptr != '\0')
+            if (!parse_u32_arg(argv[++i], max_cycles))
             {
                 std::fprintf(stderr, "[AEGIS-HIL] Invalid --cycles value\n");
                 return 1;
             }
-            max_cycles = static_cast<std::uint32_t>(val);
         }
         else if (std::strcmp(argv[i], "--fault") == 0 && (i + 1) < argc)
         {
@@ -86,14 +104,11 @@ int main(int argc, char **argv)
         }
         else if (std::strcmp(argv[i], "--fault-at") == 0 && (i + 1) < argc)
         {
-            char *endptr = nullptr;
-            const unsigned long val = std::strtoul(argv[++i], &endptr, 10);
-            if (*endptr != '\0')
+            if (!parse_u32_arg(argv[++i], fault_at_cycle))
             {
                 std::fprintf(stderr, "[AEGIS-HIL] Invalid --fault-at value\n");
                 return 1;
             }
-            fault_at_cycle = static_cast<std::uint32_t>(val);
         }
         else if (std::strcmp(argv[i], "--key-file") == 0 && (i + 1) < argc)
         {
@@ -143,6 +158,8 @@ int main(int argc, char **argv)
         hmac_key_len = sizeof(default_key) - 1U;
         std::memcpy(hmac_key, default_key, hmac_key_len);
     }
+
+    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 
     struct sigaction sa {};
     sa.sa_handler = handle_sig;

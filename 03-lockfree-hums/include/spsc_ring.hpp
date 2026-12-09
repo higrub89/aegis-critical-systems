@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <fcntl.h>
 #include <new>
 #include <sys/mman.h>
@@ -42,6 +43,10 @@ class SpscRingBuffer
                   "SPSC capacity must be a power of 2 >= 2");
     static_assert(std::is_trivially_copyable_v<T>,
                   "SPSC payload must be trivially copyable for SHM safety");
+    static_assert(std::atomic<std::size_t>::is_always_lock_free,
+                  "SPSC head/tail atomics must be lock-free across SHM");
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
+                  "SPSC overrun counter must be lock-free across SHM");
 
 public:
     SpscRingBuffer() noexcept : head_(0U), tail_(0U), dropped_count_(0U), slots_() {}
@@ -59,7 +64,8 @@ public:
 
         if (next_head == cur_tail)
         {
-            dropped_count_.fetch_add(1U, std::memory_order_relaxed);
+            const std::uint64_t cur_drops = dropped_count_.load(std::memory_order_relaxed);
+            dropped_count_.store(cur_drops + 1ULL, std::memory_order_relaxed);
             return false;
         }
         slots_[cur_head].payload = item;
@@ -126,26 +132,42 @@ public:
             return false;
         }
 
-        std::size_t len = 0U;
-        while (shm_name[len] != '\0' && len < (sizeof(name_) - 1U))
+        const std::size_t name_len = std::strlen(shm_name);
+        if (name_len < 2U || name_len >= sizeof(name_))
         {
-            name_[len] = shm_name[len];
-            ++len;
+            return false;
         }
-        name_[len] = '\0';
+        std::memcpy(name_, shm_name, name_len + 1U);
 
-        const int oflags = create_owner ? (O_CREAT | O_RDWR) : O_RDWR;
+        const int oflags = create_owner ? (O_CREAT | O_EXCL | O_RDWR) : O_RDWR;
         fd_ = shm_open(name_, oflags, S_IRUSR | S_IWUSR);
         if (fd_ < 0)
         {
+            name_[0] = '\0';
             return false;
         }
 
-        if (create_owner && ftruncate(fd_, static_cast<off_t>(sizeof(RingType))) != 0)
+        if (create_owner)
         {
-            (void)close(fd_);
-            fd_ = -1;
-            return false;
+            if (ftruncate(fd_, static_cast<off_t>(sizeof(RingType))) != 0)
+            {
+                (void)close(fd_);
+                fd_ = -1;
+                (void)shm_unlink(name_);
+                name_[0] = '\0';
+                return false;
+            }
+        }
+        else
+        {
+            struct stat st {};
+            if (fstat(fd_, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(RingType)))
+            {
+                (void)close(fd_);
+                fd_ = -1;
+                name_[0] = '\0';
+                return false;
+            }
         }
 
         void *mapped = mmap(nullptr,
@@ -158,6 +180,11 @@ public:
         {
             (void)close(fd_);
             fd_ = -1;
+            if (create_owner)
+            {
+                (void)shm_unlink(name_);
+            }
+            name_[0] = '\0';
             return false;
         }
 

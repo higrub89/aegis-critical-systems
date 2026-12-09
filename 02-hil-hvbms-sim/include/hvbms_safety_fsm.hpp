@@ -45,11 +45,11 @@ inline constexpr std::size_t kBmsEventCount = 7U;
 inline constexpr std::array<std::array<BmsState, kBmsEventCount>, kBmsStateCount>
     kBmsTransitionTable = {{
         /* Init */
-        {BmsState::Precharge, BmsState::Init, BmsState::Init, BmsState::Degraded,
+        {BmsState::Precharge, BmsState::Init, BmsState::Init, BmsState::SafeState,
          BmsState::SafeState, BmsState::SafeState, BmsState::Init},
         /* Precharge */
         {BmsState::Precharge, BmsState::Operational, BmsState::Precharge,
-         BmsState::Degraded, BmsState::SafeState, BmsState::SafeState, BmsState::Init},
+         BmsState::SafeState, BmsState::SafeState, BmsState::SafeState, BmsState::Init},
         /* Operational */
         {BmsState::Operational, BmsState::Operational, BmsState::Operational,
          BmsState::Degraded, BmsState::SafeState, BmsState::SafeState,

@@ -10,13 +10,13 @@
 namespace aegis::hums
 {
 
-std::int16_t q15_clamp(std::int32_t val) noexcept
+std::int16_t q15_clamp(std::int64_t val) noexcept
 {
-    if (val > 32767)
+    if (val > 32767LL)
     {
         return 32767;
     }
-    if (val < -32768)
+    if (val < -32768LL)
     {
         return -32768;
     }
@@ -25,24 +25,25 @@ std::int16_t q15_clamp(std::int32_t val) noexcept
 
 std::int16_t q15_mul(std::int16_t a, std::int16_t b) noexcept
 {
-    const std::int32_t prod =
-        (static_cast<std::int32_t>(a) * static_cast<std::int32_t>(b)) + 16384;
-    return q15_clamp(prod >> 15);
+    const std::int64_t raw_prod = static_cast<std::int64_t>(a) * static_cast<std::int64_t>(b);
+    const std::int64_t rounded =
+        (raw_prod >= 0LL) ? ((raw_prod + 16384LL) / 32768LL) : ((raw_prod - 16384LL) / 32768LL);
+    return q15_clamp(rounded);
 }
 
 namespace
 {
 
-std::int16_t normalize_to_q15(std::int32_t raw,
-                              std::int32_t nominal,
-                              std::int32_t scale) noexcept
+std::int16_t normalize_to_q15(std::int64_t raw,
+                              std::int64_t nominal,
+                              std::int64_t scale) noexcept
 {
-    if (scale <= 0)
+    if (scale <= 0LL)
     {
         return 0;
     }
-    const std::int64_t diff = static_cast<std::int64_t>(raw - nominal) * 32767LL;
-    return q15_clamp(static_cast<std::int32_t>(diff / scale));
+    const std::int64_t diff = (raw - nominal) * 32767LL;
+    return q15_clamp(diff / scale);
 }
 
 std::int16_t abs_q15(std::int16_t v) noexcept
@@ -78,13 +79,13 @@ Q15InferenceOutput Q15AnomalyFilter::step(const t_aegis_telemetry_data &sample) 
     Q15InferenceOutput out {};
 
     const std::int16_t z_volt_q15 =
-        normalize_to_q15(static_cast<std::int32_t>(sample.pack_voltage_mv),
-                         cfg_.nominal_voltage_mv,
-                         cfg_.voltage_scale_mv);
+        normalize_to_q15(static_cast<std::int64_t>(sample.pack_voltage_mv),
+                         static_cast<std::int64_t>(cfg_.nominal_voltage_mv),
+                         static_cast<std::int64_t>(cfg_.voltage_scale_mv));
     const std::int16_t z_temp_q15 =
-        normalize_to_q15(static_cast<std::int32_t>(sample.max_cell_temp_dc),
-                         static_cast<std::int32_t>(cfg_.nominal_temp_dc),
-                         static_cast<std::int32_t>(cfg_.temp_scale_dc));
+        normalize_to_q15(static_cast<std::int64_t>(sample.max_cell_temp_dc),
+                         static_cast<std::int64_t>(cfg_.nominal_temp_dc),
+                         static_cast<std::int64_t>(cfg_.temp_scale_dc));
 
     if (initialized_ == 0U)
     {

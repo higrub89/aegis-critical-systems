@@ -41,6 +41,17 @@ impl Default for Sha256 {
     }
 }
 
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        self.state.fill(0);
+        self.block.fill(0);
+        self.block_len = 0;
+        self.total_bytes = 0;
+        core::hint::black_box(&self.state);
+        core::hint::black_box(&self.block);
+    }
+}
+
 impl Sha256 {
     /// Creates a new initialized SHA-256 state.
     #[must_use]
@@ -163,10 +174,12 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     if key.len() > 64 {
         let mut hasher = Sha256::new();
         hasher.update(key);
-        let hashed_key = hasher.finalize();
+        let mut hashed_key = hasher.finalize();
         for (dst, &src) in key_block.iter_mut().zip(hashed_key.iter()) {
             *dst = src;
         }
+        hashed_key.fill(0);
+        core::hint::black_box(&hashed_key);
     } else {
         for (dst, &src) in key_block.iter_mut().zip(key.iter()) {
             *dst = src;

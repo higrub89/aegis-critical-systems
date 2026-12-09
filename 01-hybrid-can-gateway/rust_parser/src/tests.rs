@@ -27,10 +27,11 @@ fn make_ctx() -> AegisFrameCtx {
 }
 
 #[test]
-fn rfc_4231_hmac_sha256_test_case_1() {
-    let key = [0x0bu8; 20];
-    let msg = b"Hi There";
-    let expected: [u8; 32] = [
+fn rfc_4231_hmac_sha256_test_vectors() {
+    // Test Case 1: 20-byte key
+    let key1 = [0x0bu8; 20];
+    let msg1 = b"Hi There";
+    let expected1: [u8; 32] = [
         0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1,
         0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c, 0x2e, 0x32,
         0xcf, 0xf7,
@@ -42,8 +43,48 @@ fn rfc_4231_hmac_sha256_test_case_1() {
     assert_eq!(abc[0], 0xba);
     assert_eq!(abc[31], 0xad);
 
-    let actual = hmac_sha256(&key, msg);
-    assert!(constant_time_eq_32(&actual, &expected));
+    assert!(constant_time_eq_32(&hmac_sha256(&key1, msg1), &expected1));
+
+    // Test Case 2: "Jefe"
+    let expected2: [u8; 32] = [
+        0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95, 0x75,
+        0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9, 0x64, 0xec,
+        0x38, 0x43,
+    ];
+    assert!(constant_time_eq_32(
+        &hmac_sha256(b"Jefe", b"what do ya want for nothing?"),
+        &expected2
+    ));
+
+    // Test Case 6: 131-byte key (> 64B, exercises SHA-256 key hashing)
+    let key6 = [0xaau8; 131];
+    let msg6 = b"Test Using Larger Than Block-Size Key - Hash Key First";
+    let expected6: [u8; 32] = [
+        0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5, 0xb7,
+        0x7f, 0x8e, 0x0b, 0xc6, 0x21, 0x37, 0x28, 0xc5, 0x14, 0x05, 0x46, 0x04, 0x0f, 0x0e, 0xe3,
+        0x7f, 0x54,
+    ];
+    assert!(constant_time_eq_32(&hmac_sha256(&key6, msg6), &expected6));
+
+    // Test Case 7: 131-byte key + 152-byte message (exercises multi-block & padding)
+    let msg7 = b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.";
+    let expected7: [u8; 32] = [
+        0x9b, 0x09, 0xff, 0xa7, 0x1b, 0x94, 0x2f, 0xcb, 0x27, 0x63, 0x5f, 0xbc, 0xd5, 0xb0, 0xe9,
+        0x44, 0xbf, 0xdc, 0x63, 0x64, 0x4f, 0x07, 0x13, 0x93, 0x8a, 0x7f, 0x51, 0x53, 0x5c, 0x3a,
+        0x35, 0xe2,
+    ];
+    assert!(constant_time_eq_32(&hmac_sha256(&key6, msg7), &expected7));
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn ffi_rejects_oversized_key_on_compute_hmac() {
+    let mut ctx = make_ctx();
+    let big_key = [0x11u8; 4097];
+    // SAFETY: valid aligned stack pointers for bounded test call.
+    let rc =
+        unsafe { crate::aegis_rust_compute_hmac(&raw mut ctx, big_key.as_ptr(), big_key.len()) };
+    assert_eq!(rc, -22);
 }
 
 #[test]

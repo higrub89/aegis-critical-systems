@@ -38,11 +38,23 @@ t_aegis_tmtc_shm *open_or_attach_shm(const char *shm_name, int *out_created) noe
     {
         return nullptr;
     }
-    if (created != 0 && ftruncate(fd, static_cast<off_t>(sizeof(t_aegis_tmtc_shm))) != 0)
+    if (created != 0)
     {
-        (void)close(fd);
-        (void)shm_unlink(shm_name);
-        return nullptr;
+        if (ftruncate(fd, static_cast<off_t>(sizeof(t_aegis_tmtc_shm))) != 0)
+        {
+            (void)close(fd);
+            (void)shm_unlink(shm_name);
+            return nullptr;
+        }
+    }
+    else
+    {
+        struct stat st {};
+        if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(t_aegis_tmtc_shm)))
+        {
+            (void)close(fd);
+            return nullptr;
+        }
     }
 
     void *mapped =
@@ -61,6 +73,7 @@ t_aegis_tmtc_shm *open_or_attach_shm(const char *shm_name, int *out_created) noe
     if (created != 0)
     {
         std::memset(shm, 0, sizeof(t_aegis_tmtc_shm));
+        aegis_shm_mark_ready(shm);
     }
     *out_created = created;
     return shm;

@@ -6,15 +6,19 @@
  * Standard: ISO/IEC 9899:2018 (C17) | POSIX.1-2008
  * ========================================================================== */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "aegis_gateway.h"
 #include "aegis_shm_bus.h"
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -32,10 +36,11 @@ static int parse_u32_arg(const char *arg, uint32_t *out)
     char         *endptr;
     unsigned long val;
 
-    if (arg == NULL || out == NULL || arg[0] == '\0')
+    if (arg == NULL || out == NULL || arg[0] < '0' || arg[0] > '9')
         return (-1);
+    errno = 0;
     val = strtoul(arg, &endptr, 10);
-    if (*endptr != '\0')
+    if (errno == ERANGE || endptr == arg || *endptr != '\0' || val > (unsigned long)UINT32_MAX)
         return (-1);
     *out = (uint32_t)val;
     return (0);
@@ -45,6 +50,7 @@ static t_aegis_tmtc_shm *open_shm_bus(const char *shm_name, int *out_created)
 {
     int               fd;
     int               created;
+    struct stat       st;
     t_aegis_tmtc_shm *ptr;
 
     if (out_created != NULL)
@@ -61,19 +67,37 @@ static t_aegis_tmtc_shm *open_shm_bus(const char *shm_name, int *out_created)
     }
     if (fd < 0)
         return (NULL);
-    if (created != 0 && ftruncate(fd, (off_t)sizeof(t_aegis_tmtc_shm)) != 0)
+    if (created != 0)
     {
-        (void)close(fd);
-        (void)shm_unlink(shm_name);
-        return (NULL);
+        if (ftruncate(fd, (off_t)sizeof(t_aegis_tmtc_shm)) != 0)
+        {
+            (void)close(fd);
+            (void)shm_unlink(shm_name);
+            return (NULL);
+        }
+    }
+    else
+    {
+        if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(t_aegis_tmtc_shm))
+        {
+            (void)close(fd);
+            return (NULL);
+        }
     }
     ptr = (t_aegis_tmtc_shm *)mmap(
         NULL, sizeof(t_aegis_tmtc_shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     (void)close(fd);
     if (ptr == MAP_FAILED)
+    {
+        if (created != 0)
+            (void)shm_unlink(shm_name);
         return (NULL);
+    }
     if (created != 0)
+    {
         (void)memset(ptr, 0, sizeof(t_aegis_tmtc_shm));
+        aegis_shm_mark_ready(ptr);
+    }
     if (out_created != NULL)
         *out_created = created;
     return (ptr);
@@ -128,7 +152,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--cpu") == 0 && (i + 1) < argc)
         {
             uint32_t tmp_cpu = 0U;
-            if (parse_u32_arg(argv[++i], &tmp_cpu) != 0)
+            if (parse_u32_arg(argv[++i], &tmp_cpu) != 0 || tmp_cpu >= (uint32_t)CPU_SETSIZE)
             {
                 (void)fprintf(stderr, "[AEGIS-GW] Invalid --cpu value\n");
                 return (1);
@@ -184,6 +208,10 @@ int main(int argc, char **argv)
         (void)memcpy(cfg.hmac_key, default_key, cfg.hmac_key_len);
     }
 
+    uint64_t period_ns = cfg.period_ns;
+
+    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+
     (void)memset(&sa, 0, sizeof(sa));
     sa.sa_handler = handle_sigint;
     (void)sigaction(SIGINT, &sa, NULL);
@@ -198,6 +226,7 @@ int main(int argc, char **argv)
 
     rt_active = 0;
     (void)aegis_rt_lock_and_pin(cfg.cpu_core, cfg.rt_priority, &rt_active);
+    aegis_zeroize(&cfg, sizeof(cfg));
     g_state.rt_locked = rt_active;
 
     can_fd = aegis_can_open_fd(iface, 1);
@@ -208,40 +237,42 @@ int main(int argc, char **argv)
                       iface,
                       -can_fd);
         aegis_gw_scrub_keys(&g_state);
-        aegis_zeroize(&cfg, sizeof(cfg));
         return (1);
     }
-    if (aegis_can_set_filter(can_fd, 0x120U, CAN_SFF_MASK) != 0)
+    if (aegis_can_set_filter(
+            can_fd, 0x120U, CAN_SFF_MASK | CAN_EFF_FLAG | CAN_RTR_FLAG | CAN_ERR_FLAG)
+        != 0)
     {
         (void)fprintf(stderr, "[AEGIS-GW] Failed to configure kernel SocketCAN acceptance filter\n");
         (void)close(can_fd);
         aegis_gw_scrub_keys(&g_state);
-        aegis_zeroize(&cfg, sizeof(cfg));
         return (1);
     }
 
     shm_created = 0;
     shm_bus = open_shm_bus(shm_name, &shm_created);
-    if (shm_bus != NULL)
+    if (shm_bus == NULL)
     {
-        aegis_shm_publish(shm_bus,
-                          &g_state.last_telemetry,
-                          (uint16_t)g_state.mode,
-                          g_state.last_dtc,
-                          aegis_monotonic_ns());
+        (void)fprintf(stderr, "[AEGIS-GW] Failed to attach POSIX SHM '%s'\n", shm_name);
+        (void)close(can_fd);
+        aegis_gw_scrub_keys(&g_state);
+        return (1);
     }
+    aegis_shm_publish(shm_bus,
+                      &g_state.last_telemetry,
+                      (uint16_t)g_state.mode,
+                      g_state.last_dtc,
+                      aegis_monotonic_ns());
     (void)printf("[AEGIS-GW] Cyclic Executive STARTED on '%s' (1 kHz, rt_locked=%d, shm=%s)\n",
                  iface,
                  g_state.rt_locked,
-                 shm_bus != NULL ? shm_name : "disabled");
+                 shm_name);
     (void)fflush(stdout);
 
     {
         struct timespec next_wakeup;
         (void)clock_gettime(CLOCK_MONOTONIC, &next_wakeup);
-        seen_reset_cnt = (shm_bus != NULL)
-                             ? __atomic_load_n(&shm_bus->tc_reset_req, __ATOMIC_ACQUIRE)
-                             : 0U;
+        seen_reset_cnt = __atomic_load_n(&shm_bus->tc_reset_req, __ATOMIC_ACQUIRE);
         while (g_stop_requested == 0)
         {
             uint64_t total_ns;
@@ -255,7 +286,6 @@ int main(int argc, char **argv)
                 g_state.cycles_executed += 1ULL;
             }
 
-            if (shm_bus != NULL)
             {
                 uint32_t cur_reset = __atomic_load_n(&shm_bus->tc_reset_req, __ATOMIC_ACQUIRE);
                 if (cur_reset != seen_reset_cnt)
@@ -276,32 +306,19 @@ int main(int argc, char **argv)
                                   (uint16_t)g_state.mode,
                                   g_state.last_dtc,
                                   aegis_monotonic_ns());
-                /*
-                 * Exit only on a latched fault with no pending ground command.
-                 * The TM/TC daemon publishes reset++ BEFORE clearing the safe
-                 * latch, so observing safe_req==0 (acquire) guarantees that any
-                 * concurrent reset increment is visible on the re-read below.
-                 */
-                if (g_state.mode == AEGIS_GW_SAFE_STATE
-                    && __atomic_load_n(&shm_bus->tc_safe_state_req, __ATOMIC_ACQUIRE) == 0U
-                    && __atomic_load_n(&shm_bus->tc_reset_req, __ATOMIC_ACQUIRE)
-                           == seen_reset_cnt)
-                {
-                    break;
-                }
-            }
-            else if (g_state.mode == AEGIS_GW_SAFE_STATE)
-            {
-                break;
             }
 
             if (max_cycles != 0U && g_state.cycles_executed >= max_cycles)
                 break;
 
-            total_ns = (uint64_t)next_wakeup.tv_nsec + cfg.period_ns;
+            total_ns = (uint64_t)next_wakeup.tv_nsec + period_ns;
             next_wakeup.tv_sec += (time_t)(total_ns / 1000000000ULL);
             next_wakeup.tv_nsec = (long)(total_ns % 1000000000ULL);
-            (void)clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_wakeup, NULL);
+            while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_wakeup, NULL) == EINTR)
+            {
+                if (g_stop_requested != 0)
+                    break;
+            }
         }
     }
 

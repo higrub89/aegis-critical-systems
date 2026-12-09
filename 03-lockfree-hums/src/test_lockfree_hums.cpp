@@ -85,6 +85,7 @@ int test_posix_shm_ring_roundtrip() noexcept
     aegis::hums::ShmRingRegion<TelemetryRing> writer_region;
     aegis::hums::ShmRingRegion<TelemetryRing> reader_region;
 
+    (void)shm_unlink(shm_name);
     if (!writer_region.open_or_create(shm_name, true))
     {
         return 1;
@@ -92,6 +93,16 @@ int test_posix_shm_ring_roundtrip() noexcept
     if (!reader_region.open_or_create(shm_name, false))
     {
         return 2;
+    }
+
+    aegis::hums::ShmRingRegion<TelemetryRing> invalid_region;
+    if (invalid_region.open_or_create(nullptr, false)
+        || invalid_region.open_or_create("no_leading_slash", false)
+        || invalid_region.open_or_create(
+               "/this_shm_name_is_intentionally_way_over_sixty_four_bytes_long_0123456789",
+               false))
+    {
+        return 6;
     }
 
     const t_aegis_telemetry_data tx {395500U, 42000, 345, 2U, 0x01U};
@@ -165,6 +176,21 @@ int test_q15_anomaly_inference() noexcept
     if (live_filter.step(runaway).anomaly_detected != 1U)
     {
         return 4;
+    }
+
+    /* Reset and extreme-saturation checks (must saturate without UB) */
+    live_filter.reset();
+    const t_aegis_telemetry_data max_volt_sample {0xFFFFFFFFU, 0, 32000, 2U, 0U};
+    const auto                   sat_out = live_filter.step(max_volt_sample);
+    if (sat_out.filtered_voltage_q15 != 32767 || sat_out.filtered_temp_q15 != 32767)
+    {
+        return 5;
+    }
+    if (aegis::hums::q15_mul(-32768, 32767) != -32767
+        || aegis::hums::q15_clamp(10000000000LL) != 32767
+        || aegis::hums::q15_clamp(-10000000000LL) != -32768)
+    {
+        return 6;
     }
     return 0;
 }
@@ -301,6 +327,24 @@ int test_shm_publish_hums_atomic() noexcept
         || __atomic_load_n(&shared_bus.hums_anomalies, __ATOMIC_ACQUIRE) != 2U)
     {
         return 3;
+    }
+
+    std::uint16_t h_dtc = 0U;
+    std::uint32_t h_epoch = 99U;
+    std::int16_t  h_v = 0;
+    std::int16_t  h_t = 0;
+    std::uint32_t h_anom = 0U;
+    if (aegis_shm_read_hums_snapshot(&shared_bus, &h_dtc, &h_epoch, &h_v, &h_t, &h_anom) != 0
+        || h_dtc != 0x0302U || h_epoch != 0U || h_v != 1234 || h_t != -567 || h_anom != 2U)
+    {
+        return 5;
+    }
+
+    aegis_shm_publish_hums_epoch(&shared_bus, 10, 20, 0U, 0U, 3U);
+    if (aegis_shm_read_hums_snapshot(&shared_bus, &h_dtc, &h_epoch, &h_v, &h_t, &h_anom) != 0
+        || h_dtc != 0U || h_epoch != 3U)
+    {
+        return 6;
     }
 
     aegis_shm_publish(nullptr, &nom, 1U, 0U, 0ULL);

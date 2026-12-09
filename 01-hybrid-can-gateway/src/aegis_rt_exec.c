@@ -223,12 +223,26 @@ int aegis_gw_step_frame(t_aegis_gw_state         *state,
     state->frame_ctx.raw_frame = *rx_frame;
     state->frame_ctx.rx_timestamp_ns = now_ns;
 
-    if (rx_frame->len == AEGIS_WIRE_FRAME_LEN)
+    if (aegis_frame_validate_bounds(&state->frame_ctx) != 0)
     {
-        state->frame_ctx.seq_counter = decode_u32_le(&rx_frame->data[12]);
-        (void)memcpy(state->frame_ctx.hmac_tag, &rx_frame->data[16], AEGIS_HMAC_TAG_LEN);
-        state->frame_ctx.raw_frame.len = AEGIS_TELEMETRY_LEN;
+        state->frames_rejected += 1ULL;
+        state->last_dtc = AEGIS_DTC_PAYLOAD_BOUNDS;
+        state->mode = AEGIS_GW_SAFE_STATE;
+        return (EMSGSIZE);
     }
+
+    if (rx_frame->len != AEGIS_WIRE_FRAME_LEN)
+    {
+        state->frame_ctx.status_flags |= AEGIS_STATUS_FAULT_ACTIVE;
+        state->frame_ctx.dtc_code = AEGIS_DTC_PAYLOAD_BOUNDS;
+        state->frames_rejected += 1ULL;
+        state->last_dtc = AEGIS_DTC_PAYLOAD_BOUNDS;
+        return (EMSGSIZE);
+    }
+
+    state->frame_ctx.seq_counter = decode_u32_le(&rx_frame->data[12]);
+    (void)memcpy(state->frame_ctx.hmac_tag, &rx_frame->data[16], AEGIS_HMAC_TAG_LEN);
+    state->frame_ctx.raw_frame.len = AEGIS_TELEMETRY_LEN;
 
     (void)memset(&decoded, 0, sizeof(decoded));
     ffi_rc = aegis_rust_process_frame(&state->frame_ctx,
@@ -241,7 +255,13 @@ int aegis_gw_step_frame(t_aegis_gw_state         *state,
     {
         int replay_rc = aegis_gw_check_antireplay(state, state->frame_ctx.seq_counter);
         if (replay_rc != 0)
+        {
+            state->frame_ctx.status_flags &=
+                (uint16_t)(~(AEGIS_STATUS_AUTH_OK | AEGIS_STATUS_PARSED_OK));
+            state->frame_ctx.status_flags |= AEGIS_STATUS_FAULT_ACTIVE;
+            state->frame_ctx.dtc_code = AEGIS_DTC_REPLAY_ATTACK;
             return (replay_rc);
+        }
         state->last_telemetry = decoded;
         state->frames_ok += 1ULL;
         state->consec_auth_failures = 0U;
@@ -311,7 +331,7 @@ int aegis_load_hmac_key_file(const char *path,
         return (EINVAL);
     }
 
-    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0)
         return (errno);
 
@@ -326,7 +346,7 @@ int aegis_load_hmac_key_file(const char *path,
         (void)close(fd);
         return (EINVAL);
     }
-    if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0U)
+    if (st.st_uid != geteuid() || (st.st_mode & (S_IRWXG | S_IRWXO)) != 0U)
     {
         (void)close(fd);
         return (EACCES);
@@ -407,6 +427,12 @@ int aegis_gw_poll_cycle(t_aegis_gw_state *state, int can_fd)
             if (state->mode == AEGIS_GW_SAFE_STATE)
                 break;
         }
+        else if (nbytes == (ssize_t)sizeof(struct can_frame))
+        {
+            frames_this_tick += 1U;
+            state->frames_rejected += 1ULL;
+            state->last_dtc = AEGIS_DTC_PAYLOAD_BOUNDS;
+        }
         else
         {
             if (nbytes < 0 && errno == EINTR)
@@ -421,11 +447,18 @@ int aegis_gw_poll_cycle(t_aegis_gw_state *state, int can_fd)
         state->last_dtc = AEGIS_DTC_WCET_OVERRUN;
     }
 
-    t_elapsed = aegis_monotonic_ns() - t_start;
+    {
+        uint64_t t_now = aegis_monotonic_ns();
+        t_elapsed = (t_now >= t_start && t_start != 0ULL) ? (t_now - t_start) : 0ULL;
+    }
     if (t_elapsed > state->max_step_latency_ns)
         state->max_step_latency_ns = t_elapsed;
     if (state->config.period_ns > 0ULL && t_elapsed > state->config.period_ns)
+    {
         state->wcet_overruns += 1ULL;
+        if (state->mode != AEGIS_GW_SAFE_STATE)
+            state->last_dtc = AEGIS_DTC_WCET_OVERRUN;
+    }
     state->cycles_executed += 1ULL;
     return (0);
 }
@@ -460,7 +493,11 @@ int aegis_gw_run_loop(t_aegis_gw_state *state,
         if (max_cycles != 0U && cycle >= max_cycles)
             break;
         add_ns_to_timespec(&next_wakeup, state->config.period_ns);
-        (void)clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_wakeup, NULL);
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_wakeup, NULL) == EINTR)
+        {
+            if (stop_flag != NULL && *stop_flag != 0)
+                break;
+        }
     }
 
     return (0);

@@ -481,9 +481,82 @@ static int test_hmac_key_file_provisioning(void)
     return (0);
 }
 
+static int test_bounds_and_classic_can_rejection(void)
+{
+    _Alignas(AEGIS_CACHELINE_SIZE) static t_aegis_gw_state state;
+    const uint8_t      key[] = "AEGIS_HV_BMS_SHARED_SECRET_2026";
+    t_aegis_gw_config  cfg;
+    struct canfd_frame frame;
+    struct can_frame   classic;
+    int                sv[2];
+    int                flags;
+
+    (void)memset(&cfg, 0, sizeof(cfg));
+    cfg.period_ns = 100000ULL;
+    cfg.hmac_key_len = sizeof(key) - 1U;
+    (void)memcpy(cfg.hmac_key, key, cfg.hmac_key_len);
+    if (aegis_gw_init(&state, &cfg) != 0)
+        return (1);
+
+    /* Non-48-byte wire frame (len=16) must return EMSGSIZE with DTC-0x102 */
+    (void)memset(&frame, 0, sizeof(frame));
+    frame.can_id = 0x120U;
+    frame.len = 16U;
+    if (aegis_gw_step_frame(&state, &frame, 100ULL) != EMSGSIZE
+        || state.last_dtc != AEGIS_DTC_PAYLOAD_BOUNDS || state.mode != AEGIS_GW_OPERATIONAL)
+        return (2);
+
+    /* Oversized CAN-FD payload (len=65 > 64) must trip SAFE_STATE immediately (SRS-GW-002) */
+    frame.len = 65U;
+    if (aegis_gw_step_frame(&state, &frame, 200ULL) != EMSGSIZE
+        || state.last_dtc != AEGIS_DTC_PAYLOAD_BOUNDS || state.mode != AEGIS_GW_SAFE_STATE)
+        return (3);
+
+    /* Classic 16B can_frame on socket must be rejected without blocking queued 72B CAN-FD frame */
+    if (aegis_gw_reset(&state) != 0)
+        return (4);
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) != 0)
+        return (5);
+    flags = fcntl(sv[0], F_GETFL, 0);
+    if (flags < 0 || fcntl(sv[0], F_SETFL, flags | O_NONBLOCK) < 0)
+    {
+        (void)close(sv[0]);
+        (void)close(sv[1]);
+        return (6);
+    }
+    (void)memset(&classic, 0, sizeof(classic));
+    classic.can_id = 0x120U;
+    classic.can_dlc = 8U;
+    if (write(sv[1], &classic, sizeof(classic)) != (ssize_t)sizeof(classic)
+        || build_wire_frame(&frame, key, cfg.hmac_key_len, 1U, 410000U) != 0
+        || write(sv[1], &frame, sizeof(frame)) != (ssize_t)sizeof(frame))
+    {
+        (void)close(sv[0]);
+        (void)close(sv[1]);
+        return (7);
+    }
+    if (aegis_gw_poll_cycle(&state, sv[0]) != 0 || state.frames_ok != 1ULL
+        || state.frames_rejected < 3ULL)
+    {
+        (void)close(sv[0]);
+        (void)close(sv[1]);
+        return (8);
+    }
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+    return (0);
+}
+
 int main(void)
 {
     int rc;
+
+    rc = test_bounds_and_classic_can_rejection();
+    if (rc != 0)
+    {
+        (void)fprintf(stderr, "[FAIL] test_bounds_and_classic_can_rejection: %d\n", rc);
+        return (1);
+    }
 
     rc = test_hmac_key_file_provisioning();
     if (rc != 0)

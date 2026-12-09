@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -38,13 +39,15 @@ void handle_sig(int /*signum*/) noexcept
 
 bool parse_u32_arg(const char *arg, std::uint32_t &out) noexcept
 {
-    if (arg == nullptr || arg[0] == '\0')
+    if (arg == nullptr || arg[0] < '0' || arg[0] > '9')
     {
         return false;
     }
+    errno = 0;
     char               *endptr = nullptr;
     const unsigned long val = std::strtoul(arg, &endptr, 10);
-    if (*endptr != '\0')
+    if (errno == ERANGE || endptr == arg || *endptr != '\0'
+        || val > static_cast<unsigned long>(std::numeric_limits<std::uint32_t>::max()))
     {
         return false;
     }
@@ -124,7 +127,7 @@ HumsDaemonStats run_hums_loop(t_aegis_tmtc_shm             *shm,
             filter.reset();
             baseline_armed = false;
             latched_dtc = 0U;
-            aegis_shm_publish_hums(shm, 0, 0, 0U, 0U);
+            aegis_shm_publish_hums_epoch(shm, 0, 0, 0U, 0U, seen_reset);
         }
 
         t_aegis_telemetry_data tel {};
@@ -145,8 +148,11 @@ HumsDaemonStats run_hums_loop(t_aegis_tmtc_shm             *shm,
                 if (!g_hums_ring.try_push(tel))
                 {
                     stats.overruns = g_hums_ring.dropped_count();
-                    aegis_shm_publish_hums(
-                        shm, 0, 0, aegis::hums::kDtcHumsRingOverrun, 0U);
+                    if (latched_dtc == 0U)
+                    {
+                        latched_dtc = aegis::hums::kDtcHumsRingOverrun;
+                    }
+                    aegis_shm_publish_hums_epoch(shm, 0, 0, latched_dtc, 0U, seen_reset);
                 }
                 t_aegis_telemetry_data popped {};
                 while (g_hums_ring.try_pop(popped))
@@ -158,11 +164,12 @@ HumsDaemonStats run_hums_loop(t_aegis_tmtc_shm             *shm,
                         stats.anomalies += 1ULL;
                         latched_dtc = aegis::hums::kDtcHumsAnomaly;
                     }
-                    aegis_shm_publish_hums(shm,
-                                           out.filtered_voltage_q15,
-                                           out.filtered_temp_q15,
-                                           latched_dtc,
-                                           out.anomaly_detected);
+                    aegis_shm_publish_hums_epoch(shm,
+                                                 out.filtered_voltage_q15,
+                                                 out.filtered_temp_q15,
+                                                 latched_dtc,
+                                                 out.anomaly_detected,
+                                                 seen_reset);
                 }
             }
         }
@@ -230,6 +237,10 @@ int main(int argc, char **argv)
     {
         std::fprintf(stderr, "[AEGIS-HUMS] Cannot attach to POSIX SHM '%s'\n", shm_name);
         return 1;
+    }
+    for (int wait_i = 0; wait_i < 50 && aegis_shm_is_ready(shm) == 0 && g_hums_stop == 0; ++wait_i)
+    {
+        sleep_ms(1U);
     }
 
     const aegis::hums::Q15FilterConfig cfg {

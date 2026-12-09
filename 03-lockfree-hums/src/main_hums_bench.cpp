@@ -10,10 +10,12 @@
 #include "spsc_ring.hpp"
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <time.h>
 
 extern "C" {
@@ -28,13 +30,15 @@ constexpr std::size_t kSamples = 10000U;
 
 bool parse_u64_arg(const char *arg, std::uint64_t &out) noexcept
 {
-    if (arg == nullptr || arg[0] == '\0')
+    if (arg == nullptr || arg[0] < '0' || arg[0] > '9')
     {
         return false;
     }
-    char *endptr = nullptr;
+    errno = 0;
+    char                    *endptr = nullptr;
     const unsigned long long val = std::strtoull(arg, &endptr, 10);
-    if (*endptr != '\0')
+    if (errno == ERANGE || endptr == arg || *endptr != '\0'
+        || val > std::numeric_limits<std::uint64_t>::max())
     {
         return false;
     }
@@ -108,12 +112,15 @@ int main(int argc, char **argv)
     aegis_hums_arm_alloc_trap();
     for (std::size_t i = 0U; i < kSamples; ++i)
     {
+        const bool               inject_spike = ((i & 1023U) == 1023U);
+        const std::int16_t       cell_temp = inject_spike ? 620 : 305;
+        const std::uint8_t       fmask = inject_spike ? 0x01U : 0U;
         const t_aegis_telemetry_data sample {
             static_cast<std::uint32_t>(400000U - ((i & 3U) * 100U)),
             50000,
-            305,
+            cell_temp,
             2U,
-            0U
+            fmask
         };
         t_aegis_telemetry_data popped {};
 

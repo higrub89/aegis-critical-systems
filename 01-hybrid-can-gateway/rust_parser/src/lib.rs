@@ -103,7 +103,7 @@ pub unsafe extern "C" fn aegis_rust_compute_hmac(
     key_ptr: *const u8,
     key_len: usize,
 ) -> i32 {
-    if ctx_ptr.is_null() || key_ptr.is_null() || key_len == 0 {
+    if ctx_ptr.is_null() || key_ptr.is_null() || key_len == 0 || key_len > 4096 {
         return -22; // -EINVAL
     }
     if !(ctx_ptr as usize).is_multiple_of(64) {

@@ -55,7 +55,7 @@ private:
     std::uint8_t    reserved_[3];
 };
 
-[[nodiscard]] std::int16_t q15_clamp(std::int32_t val) noexcept;
+[[nodiscard]] std::int16_t q15_clamp(std::int64_t val) noexcept;
 [[nodiscard]] std::int16_t q15_mul(std::int16_t a, std::int16_t b) noexcept;
 
 } // namespace aegis::hums
