@@ -1,6 +1,7 @@
 //! Structured Low-Level Requirements Specification (SRS) YAML Loader.
 
 use crate::TraceError;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -54,6 +55,9 @@ impl SrsDocument {
     ///
     /// # Errors
     /// Returns [`TraceError`] if required document or requirement attributes are missing.
+    // @req SRS-TRACE-001
+    // @fault DTC-0x501
+    // @hazard MIL-882E-CAT-II
     pub fn parse_yaml(content: &str) -> Result<Self, TraceError> {
         let mut document_id = String::new();
         let mut subsystem = String::new();
@@ -94,7 +98,7 @@ impl SrsDocument {
                     requirements.push(prev);
                 }
                 current_req = Some(SrsRequirement {
-                    id: rest.trim().to_string(),
+                    id: unquote_yaml_scalar(rest.trim()),
                     title: String::new(),
                     dal: String::new(),
                     hazard: String::new(),
@@ -107,16 +111,16 @@ impl SrsDocument {
 
             if let Some((key, val_raw)) = trimmed.split_once(':') {
                 let key = key.trim();
-                let val = val_raw.trim();
+                let val = unquote_yaml_scalar(val_raw.trim());
 
                 if let Some(req) = &mut current_req {
-                    multiline_field = apply_requirement_field(req, key, val);
+                    multiline_field = apply_requirement_field(req, key, &val);
                 } else {
                     match key {
-                        "document_id" => document_id = val.to_string(),
-                        "subsystem" => subsystem = val.to_string(),
-                        "dal_level" => dal_level = val.to_string(),
-                        "s1000d_dmc" => s1000d_dmc = val.to_string(),
+                        "document_id" => document_id = val,
+                        "subsystem" => subsystem = val,
+                        "dal_level" => dal_level = val,
+                        "s1000d_dmc" => s1000d_dmc = val,
                         _ => {}
                     }
                 }
@@ -127,7 +131,13 @@ impl SrsDocument {
             requirements.push(last);
         }
 
-        validate_srs_document(&document_id, &requirements)?;
+        validate_srs_document(
+            &document_id,
+            &subsystem,
+            &dal_level,
+            &s1000d_dmc,
+            &requirements,
+        )?;
 
         Ok(Self {
             document_id,
@@ -139,6 +149,17 @@ impl SrsDocument {
     }
 }
 
+fn unquote_yaml_scalar(val: &str) -> String {
+    if val.len() >= 2
+        && ((val.starts_with('"') && val.ends_with('"'))
+            || (val.starts_with('\'') && val.ends_with('\'')))
+    {
+        val[1..val.len() - 1].to_string()
+    } else {
+        val.to_string()
+    }
+}
+
 fn apply_requirement_field<'a>(req: &mut SrsRequirement, key: &str, val: &str) -> Option<&'a str> {
     match key {
         "title" => req.title = val.to_string(),
@@ -146,13 +167,13 @@ fn apply_requirement_field<'a>(req: &mut SrsRequirement, key: &str, val: &str) -
         "hazard" => req.hazard = val.to_string(),
         "fault" => req.fault = val.to_string(),
         "description" => {
-            if val == ">" || val == "|" {
+            if matches!(val, ">" | ">-" | "|" | "|-") {
                 return Some("description");
             }
             req.description = val.to_string();
         }
         "isolation_action" => {
-            if val == ">" || val == "|" {
+            if matches!(val, ">" | ">-" | "|" | "|-") {
                 return Some("isolation_action");
             }
             req.isolation_action = val.to_string();
@@ -164,18 +185,46 @@ fn apply_requirement_field<'a>(req: &mut SrsRequirement, key: &str, val: &str) -
 
 fn validate_srs_document(
     document_id: &str,
+    subsystem: &str,
+    dal_level: &str,
+    s1000d_dmc: &str,
     requirements: &[SrsRequirement],
 ) -> Result<(), TraceError> {
-    if document_id.is_empty() || requirements.is_empty() {
+    if document_id.is_empty()
+        || subsystem.is_empty()
+        || dal_level.is_empty()
+        || s1000d_dmc.is_empty()
+        || requirements.is_empty()
+    {
         return Err(TraceError::Parse(
-            "SRS YAML missing document_id or requirements list".to_string(),
+            "SRS YAML missing mandatory header metadata or requirements list".to_string(),
         ));
     }
+    let clean_dmc = s1000d_dmc.strip_prefix("DMC-").unwrap_or(s1000d_dmc);
+    if clean_dmc.split('-').count() != 8 {
+        return Err(TraceError::Parse(format!(
+            "SRS YAML malformed s1000d_dmc '{s1000d_dmc}' (expected 8 hyphen-separated fields)"
+        )));
+    }
+    let mut seen_ids = HashSet::new();
     for req in requirements {
-        if req.id.is_empty() || req.fault.is_empty() || req.hazard.is_empty() {
+        if req.id.is_empty()
+            || req.title.is_empty()
+            || req.dal.is_empty()
+            || req.fault.is_empty()
+            || req.hazard.is_empty()
+            || req.description.is_empty()
+            || req.isolation_action.is_empty()
+        {
             return Err(TraceError::Parse(format!(
-                "requirement '{}' missing mandatory id, fault, or hazard tag",
+                "requirement '{}' missing mandatory fields",
                 req.id
+            )));
+        }
+        if !seen_ids.insert(req.id.as_str()) {
+            return Err(TraceError::Parse(format!(
+                "duplicate requirement ID '{}' in SRS document '{}'",
+                req.id, document_id
             )));
         }
     }

@@ -101,11 +101,15 @@ audit: test xml-check elf-check static-check
 	@./$(BUILD_DIR)/aegis_hums_bench --max-p50-ns 2000 --max-p99-ns 5000
 	@echo "[AEGIS-AUDIT] Undefined Reference Gate (libaegis_gateway_abi.a):"
 	@nm -u $(BUILD_DIR)/libaegis_gateway_abi.a
+	@if nm -u $(BUILD_DIR)/libaegis_gateway_abi.a | grep -E 'U (malloc|calloc|realloc|free)$$' >/dev/null; then \
+		echo "[AEGIS-AUDIT] FAIL: unexpected heap allocation symbol in libaegis_gateway_abi.a" >&2; \
+		exit 1; \
+	fi
 	@echo "[AEGIS-AUDIT] Rust no_std Panic-Free Symbol Gate (aegis_parser object):"
-	@nm -u target/release/libaegis_parser.a | awk '/aegis_parser.*:/{p=1;print;next} /:$$/{p=0} p && /U /{print}'
+	@nm -u target/release/libaegis_parser.a | awk '/aegis_parser.*:/{p=1;print;next} /:$$/{p=0} p && /U /{print; if ($$2 !~ /^(memcpy|memmove|memset|memcmp|bcmp)$$/) { bad=1 }} END{ if (bad) { print "[AEGIS-AUDIT] FAIL: forbidden external/panic symbol in libaegis_parser.a" > "/dev/stderr"; exit 1 } }'
 
 xml-check: trace
-	@xmllint --noout --schema $(S1000D_XSD) $(REPORTS_DIR)/*.xml
+	@xmllint --nonet --noout --schema $(S1000D_XSD) $(REPORTS_DIR)/*.xml
 	@echo "[AEGIS-XML] All S1000D XML Data Modules schema-validated against $(S1000D_XSD)."
 
 elf-check: build-rust build-c

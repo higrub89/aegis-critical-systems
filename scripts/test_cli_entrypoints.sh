@@ -25,12 +25,15 @@ printf "0123456789ABCDEF0123456789ABCDEF" > "${BAD_KEY_PATH}"
 chmod 0644 "${BAD_KEY_PATH}"
 
 if "${BUILD_DIR}/aegis_gateway_node" --cycles bad >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_gateway_node" --cycles -1 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_gateway_node" --cpu bad >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_gateway_node" --cpu 99999 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_gateway_node" --strict-key >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_gateway_node" --key-file "${BAD_KEY_PATH}" >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_gateway_node" --key-file "${KEY_PATH}" --strict-key --iface no_can0 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_gateway_node" --shm /aegis_cli_probe --cycles 1 --cpu 0 --iface nonexistent_can0 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_hil_sim" --cycles bad >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_hil_sim" --cycles -5 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_hil_sim" --fault bogus >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_hil_sim" --fault-at bad >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_hil_sim" --strict-key >/dev/null 2>&1; then exit 1; fi
@@ -40,10 +43,17 @@ for fault_mode in none thermal surge emi auth; do
     if "${BUILD_DIR}/aegis_hil_sim" --cycles 5 --fault "${fault_mode}" --fault-at 2 --iface nonexistent_can0 >/dev/null 2>&1; then exit 1; fi
 done
 if "${BUILD_DIR}/aegis_hums_daemon" --cycles bad >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_hums_daemon" --cycles -1 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_hums_daemon" --period-ms 0 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_hums_daemon" --shm /aegis_missing_shm_$$ >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_tmtc_daemon" --port 0 >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_tmtc_daemon" --port 99999 >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_tmtc_daemon" --port -1 >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_tmtc_daemon" --shm invalid_shm_name >/dev/null 2>&1; then exit 1; fi
 if "${BUILD_DIR}/aegis_hums_bench" --max-p50-ns bad >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_hums_bench" --max-p99-ns bad >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_hums_bench" --max-p50-ns 1 >/dev/null 2>&1; then exit 1; fi
+if "${BUILD_DIR}/aegis_hums_bench" --max-p99-ns 1 >/dev/null 2>&1; then exit 1; fi
 java -cp build/java com.aegis.gcs.TacticalGcsApp --help >/dev/null
 
 # WCET latency regression gate

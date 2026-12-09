@@ -58,3 +58,35 @@ gcov -n "${GCNO_FILES[@]}" 2>/dev/null \
             }
             print "[PASS] DO-178C production code coverage threshold verified."
         }'
+
+echo "[AEGIS-COV] Branch execution summary (gcov -b):"
+gcov -b -n "${GCNO_FILES[@]}" 2>/dev/null \
+    | awk -v root="${ROOT_PREFIX}" '
+        index($0, "File \x27" root) == 1 {
+            file = substr($0, 7 + length(root))
+            sub(/\x27$/, "", file)
+            active = (file !~ /\/test_/ && file !~ /malloc_guard\.c$/)
+            next
+        }
+        active && /^Branches executed:/ {
+            line = $0
+            sub(/^Branches executed:/, "", line)
+            split(line, parts, " ")
+            pct = parts[1]; sub(/%/, "", pct)
+            tot = parts[3] + 0
+            if (!(file in best_br) || (pct + 0) > best_br[file]) {
+                best_br[file] = pct + 0
+                br_tot[file] = tot
+            }
+            active = 0
+        }
+        END {
+            for (f in best_br) {
+                sum_exec += (best_br[f] * br_tot[f]) / 100.0
+                sum_tot += br_tot[f]
+            }
+            if (sum_tot > 0) {
+                printf "[AEGIS-COV] Aggregate Production Branch Execution: %.2f%% (%.0f/%d branches)\n",
+                    (sum_exec * 100.0) / sum_tot, sum_exec, sum_tot
+            }
+        }'

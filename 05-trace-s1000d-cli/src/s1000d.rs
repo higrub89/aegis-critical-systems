@@ -274,41 +274,88 @@ pub fn generate_s1000d_fault_xml(srs: &SrsDocument, coverage: &[RequirementCover
 // @fault DTC-0x503
 // @hazard MIL-882E-CAT-III
 pub fn verify_s1000d_brex(xml: &str, srs: &SrsDocument) -> Result<(), TraceError> {
-    if !xml.contains("securityClassification=\"01\"") {
+    if !xml.contains("<dmodule ") || !xml.contains("</dmodule>") {
         return Err(TraceError::VerificationFailed(
-            "BREX violation: missing securityClassification=\"01\"".to_string(),
+            "BREX violation: missing <dmodule> root envelope".to_string(),
         ));
     }
-    if !xml.contains("<brexDmRef>")
-        || !xml.contains("infoCode=\"022\"")
-        || !xml.contains("itemLocationCode=\"D\"")
+    let Some((_, status_tail)) = xml.split_once("<dmStatus") else {
+        return Err(TraceError::VerificationFailed(
+            "BREX violation: missing <dmStatus> section".to_string(),
+        ));
+    };
+    let Some((status_block, _)) = status_tail.split_once("</dmStatus>") else {
+        return Err(TraceError::VerificationFailed(
+            "BREX violation: unclosed <dmStatus> section".to_string(),
+        ));
+    };
+    if !status_block.contains("securityClassification=\"01\"") {
+        return Err(TraceError::VerificationFailed(
+            "BREX violation: missing securityClassification=\"01\" inside <dmStatus>".to_string(),
+        ));
+    }
+    if !status_block.contains("<brexDmRef>")
+        || !status_block.contains("infoCode=\"022\"")
+        || !status_block.contains("itemLocationCode=\"D\"")
     {
         return Err(TraceError::VerificationFailed(
-            "BREX violation: missing mandatory BREX DM reference (infoCode=022-D)".to_string(),
+            "BREX violation: missing mandatory BREX DM reference (infoCode=022-D) inside <dmStatus>"
+                .to_string(),
         ));
     }
+
+    let mut seen_fip_ids = HashSet::new();
     for req in &srs.requirements {
+        let fip_id = format!("FIP-{}", escape_xml(&req.id));
+        if !seen_fip_ids.insert(fip_id.clone()) {
+            return Err(TraceError::VerificationFailed(format!(
+                "BREX violation: duplicate FIP id '{fip_id}'"
+            )));
+        }
         let fip_marker = format!(
-            "<faultIsolationProcedure id=\"FIP-{}\" faultCode=\"{}\">",
-            escape_xml(&req.id),
+            "<faultIsolationProcedure id=\"{fip_id}\" faultCode=\"{}\">",
             escape_xml(&req.fault)
         );
-        if !xml.contains(&fip_marker) {
+        let Some((_, after_fip)) = xml.split_once(&fip_marker) else {
             return Err(TraceError::VerificationFailed(format!(
                 "BREX violation: missing FIP procedure for {} ({})",
                 req.id, req.fault
             )));
-        }
-        let step_marker = format!("<isolationStep id=\"STEP-{}-01\">", escape_xml(&req.id));
-        if !xml.contains(&step_marker) {
+        };
+        let Some((fip_block, _)) = after_fip.split_once("</faultIsolationProcedure>") else {
             return Err(TraceError::VerificationFailed(format!(
-                "BREX violation: missing isolationStep for {}",
+                "BREX violation: unclosed FIP procedure for {}",
+                req.id
+            )));
+        };
+
+        let step_marker = format!("<isolationStep id=\"STEP-{}-01\">", escape_xml(&req.id));
+        if !fip_block.contains(&step_marker) {
+            return Err(TraceError::VerificationFailed(format!(
+                "BREX violation: missing isolationStep inside FIP for {}",
+                req.id
+            )));
+        }
+
+        let mut fip_sha_count = 0usize;
+        for part in fip_block.split("SHA-256: ").skip(1) {
+            let digest = part.split('<').next().unwrap_or("");
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(TraceError::VerificationFailed(format!(
+                    "BREX violation: malformed SHA-256 evidence digest '{digest}' in {}",
+                    req.id
+                )));
+            }
+            fip_sha_count += 1;
+        }
+        if fip_sha_count == 0 {
+            return Err(TraceError::VerificationFailed(format!(
+                "BREX violation: FIP for {} contains zero SHA-256 trace evidence blocks",
                 req.id
             )));
         }
     }
 
-    let mut sha_count = 0usize;
     for part in xml.split("SHA-256: ").skip(1) {
         let digest = part.split('<').next().unwrap_or("");
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -316,13 +363,6 @@ pub fn verify_s1000d_brex(xml: &str, srs: &SrsDocument) -> Result<(), TraceError
                 "BREX violation: malformed SHA-256 evidence digest '{digest}'"
             )));
         }
-        sha_count += 1;
-    }
-    if sha_count < srs.requirements.len() {
-        return Err(TraceError::VerificationFailed(format!(
-            "BREX violation: expected >= {} SHA-256 trace evidence blocks, found {sha_count}",
-            srs.requirements.len()
-        )));
     }
     Ok(())
 }
@@ -333,10 +373,10 @@ fn write_dm_code(xml: &mut String, dmc: &str) {
     if parts.len() == 8 {
         let sub_sys = parts[3].chars().next().unwrap_or('0');
         let sub_sub = parts[3].chars().nth(1).unwrap_or('0');
-        let disassy_code = parts[5].get(..2).unwrap_or("00");
-        let disassy_var = parts[5].get(2..).unwrap_or("A");
-        let info_code = parts[6].get(..3).unwrap_or("420");
-        let info_var = parts[6].get(3..).unwrap_or("A");
+        let disassy_code: String = parts[5].chars().take(2).collect();
+        let disassy_var: String = parts[5].chars().skip(2).collect();
+        let info_code: String = parts[6].chars().take(3).collect();
+        let info_var: String = parts[6].chars().skip(3).collect();
         let _ = writeln!(
             xml,
             "        <dmCode modelIdentCode=\"{}\" systemDiffCode=\"{}\" systemCode=\"{}\" subSystemCode=\"{}\" subSubSystemCode=\"{}\" assyCode=\"{}\" disassyCode=\"{}\" disassyCodeVariant=\"{}\" infoCode=\"{}\" infoCodeVariant=\"{}\" itemLocationCode=\"{}\"/>",
@@ -346,10 +386,10 @@ fn write_dm_code(xml: &mut String, dmc: &str) {
             sub_sys,
             sub_sub,
             escape_xml(parts[4]),
-            escape_xml(disassy_code),
-            escape_xml(disassy_var),
-            escape_xml(info_code),
-            escape_xml(info_var),
+            escape_xml(if disassy_code.is_empty() { "00" } else { &disassy_code }),
+            escape_xml(if disassy_var.is_empty() { "A" } else { &disassy_var }),
+            escape_xml(if info_code.is_empty() { "420" } else { &info_code }),
+            escape_xml(if info_var.is_empty() { "A" } else { &info_var }),
             escape_xml(parts[7])
         );
         return;
@@ -416,6 +456,7 @@ fn escape_xml(input: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            c if c < '\u{20}' && !matches!(c, '\t' | '\n' | '\r') => {}
             _ => out.push(ch),
         }
     }

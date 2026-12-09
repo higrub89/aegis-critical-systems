@@ -237,3 +237,133 @@ fn log_status() {
     let records = scan_source_str(code, "main.rs");
     assert_eq!(records, Vec::new());
 }
+
+#[test]
+fn scanner_handles_strings_block_comments_and_attributes() {
+    let code = r#"
+// @req SRS-TRACE-001
+// @fault DTC-0x501
+// @hazard MIL-882E-CAT-II
+#[allow(dead_code)]
+pub fn inspect_url() -> &'static str {
+    /* inline { brace } in block comment */
+    let _braced = "{not a closing brace}";
+    "https://aegis.local//keep_me"
+}
+"#;
+    let records = scan_source_str(code, "sample.rs");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].symbol_name, "inspect_url");
+
+    // Changing only inline block comment must yield the exact same normalized SHA-256
+    let code_diff_comment = code.replace("inline { brace } in block comment", "different");
+    let records2 = scan_source_str(&code_diff_comment, "sample.rs");
+    assert_eq!(records[0].body_sha256, records2[0].body_sha256);
+
+    // K&R-brace Java @Override and Rust #[must_use] must extract exact method names
+    let java_and_rust = r"
+// @req SRS-GCS-003
+// @fault DTC-0x403
+// @hazard MIL-882E-CAT-III
+@Override
+public synchronized void saveFrameAndAudit(int frame) {
+    return;
+}
+
+// @req SRS-TRACE-001
+// @fault DTC-0x501
+// @hazard MIL-882E-CAT-II
+#[must_use]
+pub fn scan_source_str(s: &str) -> usize { s.len() }
+";
+    let kr_records = scan_source_str(java_and_rust, "Sample.java");
+    assert_eq!(kr_records.len(), 2);
+    assert_eq!(kr_records[0].symbol_name, "saveFrameAndAudit");
+    assert_eq!(kr_records[1].symbol_name, "scan_source_str");
+}
+
+#[test]
+fn srs_rejects_duplicate_ids_and_brex_enforces_per_fip_digests() {
+    let dup_yaml = r"
+document_id: SRS-DUP-001
+subsystem: 05-trace-s1000d-cli
+dal_level: DAL-B
+s1000d_dmc: DMC-AEGIS-A-24-30-05-00A-420A-A
+
+requirements:
+  - id: SRS-DUP-1
+    title: First
+    dal: DAL-B
+    hazard: MIL-882E-CAT-II
+    fault: DTC-0x501
+    description: First desc
+    isolation_action: First action
+  - id: SRS-DUP-1
+    title: Duplicate
+    dal: DAL-B
+    hazard: MIL-882E-CAT-II
+    fault: DTC-0x502
+    description: Second desc
+    isolation_action: Second action
+";
+    assert!(SrsDocument::parse_yaml(dup_yaml).is_err());
+
+    let two_req_yaml = r"
+document_id: SRS-TWO-001
+subsystem: 05-trace-s1000d-cli
+dal_level: DAL-B
+s1000d_dmc: DMC-AEGIS-A-24-30-05-00A-420A-A
+
+requirements:
+  - id: SRS-TWO-1
+    title: First
+    dal: DAL-B
+    hazard: MIL-882E-CAT-II
+    fault: DTC-0x501
+    description: First desc
+    isolation_action: First action
+  - id: SRS-TWO-2
+    title: Second
+    dal: DAL-B
+    hazard: MIL-882E-CAT-II
+    fault: DTC-0x502
+    description: Second desc
+    isolation_action: Second action
+";
+    let srs_res = SrsDocument::parse_yaml(two_req_yaml);
+    assert!(srs_res.is_ok());
+    let Ok(srs) = srs_res else {
+        return;
+    };
+    let code = r"
+// @req SRS-TWO-1
+// @fault DTC-0x501
+// @hazard MIL-882E-CAT-II
+fn f1_a() {}
+
+// @req SRS-TWO-1
+// @fault DTC-0x501
+// @hazard MIL-882E-CAT-II
+fn f1_b() {}
+
+// @req SRS-TWO-2
+// @fault DTC-0x502
+// @hazard MIL-882E-CAT-II
+fn f2_only() {}
+";
+    let records = scan_source_str(code, "two.rs");
+    let Ok(cov) = verify_traceability(&srs, &records) else {
+        return;
+    };
+    let xml = generate_s1000d_fault_xml(&srs, &cov);
+    assert!(verify_s1000d_brex(&xml, &srs).is_ok());
+
+    // Remove SHA-256 line from FIP #2 while FIP #1 still has 2 digests (total >= 2!) -> MUST FAIL
+    let needle = format!(
+        "Verified Symbol: f2_only (two.rs:{}) | SHA-256: {}",
+        records[2].line_number, records[2].body_sha256
+    );
+    assert!(xml.contains(&needle));
+    let tampered = xml.replace(&needle, "Verified Symbol: f2_only");
+    assert!(verify_s1000d_brex(&tampered, &srs).is_err());
+}

@@ -20,6 +20,7 @@ struct CliConfig {
     write_lock: Option<PathBuf>,
     verify_lock: Option<PathBuf>,
     check_orphans: bool,
+    show_help: bool,
 }
 
 fn parse_args() -> Result<CliConfig, TraceError> {
@@ -31,12 +32,17 @@ fn parse_args() -> Result<CliConfig, TraceError> {
         write_lock: None,
         verify_lock: None,
         check_orphans: false,
+        show_help: false,
     };
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "scan" | "verify" => {}
+            "--help" | "-h" => {
+                cfg.show_help = true;
+                return Ok(cfg);
+            }
             "--srs" => {
                 let val = args
                     .next()
@@ -90,6 +96,11 @@ fn parse_args() -> Result<CliConfig, TraceError> {
                 .to_string(),
         ));
     }
+    if cfg.srs_paths.len() > 1 && (cfg.out_xml.is_some() || cfg.out_matrix.is_some()) {
+        return Err(TraceError::Parse(
+            "--out-xml and --out-matrix require a single --srs specification".to_string(),
+        ));
+    }
 
     Ok(cfg)
 }
@@ -127,6 +138,12 @@ fn write_output_file(path: &Path, content: &str) -> Result<(), TraceError> {
 
 fn run() -> Result<(), TraceError> {
     let cfg = parse_args()?;
+    if cfg.show_help {
+        println!(
+            "usage: aegis-trace scan (--srs <SRS.yaml> | --srs-dir <dir>) [--root <dir>] [--out-xml <file>] [--out-matrix <file>] [--write-lock <file>] [--verify-lock <file>] [--check-orphans]"
+        );
+        return Ok(());
+    }
     let records = scan_directory(&cfg.root_dir)?;
 
     let mut srs_docs = Vec::with_capacity(cfg.srs_paths.len());
