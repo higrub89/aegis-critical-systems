@@ -7,6 +7,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "aegis_tmtc.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -30,10 +31,11 @@ static int parse_u16_port(const char *arg, uint16_t *out)
     char         *endptr;
     unsigned long val;
 
-    if (arg == NULL || out == NULL || arg[0] == '\0')
+    if (arg == NULL || out == NULL || arg[0] < '0' || arg[0] > '9')
         return (-1);
+    errno = 0;
     val = strtoul(arg, &endptr, 10);
-    if (*endptr != '\0' || val > 65535UL)
+    if (errno == ERANGE || endptr == arg || *endptr != '\0' || val == 0UL || val > 65535UL)
         return (-1);
     *out = (uint16_t)val;
     return (0);
@@ -74,6 +76,11 @@ int main(int argc, char **argv)
         else if (strcmp(argv[arg_i], "--shm") == 0 && (arg_i + 1) < argc)
         {
             shm_name = argv[++arg_i];
+            if (shm_name[0] != '/' || shm_name[1] == '\0')
+            {
+                (void)fprintf(stderr, "[AEGIS-TMTC] Invalid --shm name (must start with '/')\n");
+                return (1);
+            }
         }
         else if (strcmp(argv[arg_i], "--help") == 0 || strcmp(argv[arg_i], "-h") == 0)
         {
@@ -99,14 +106,30 @@ int main(int argc, char **argv)
         owns_shm = 0;
         shm_fd = shm_open(shm_name, O_RDWR, S_IRUSR | S_IWUSR);
     }
-    if (shm_fd < 0 || (owns_shm != 0 && ftruncate(shm_fd, (off_t)sizeof(t_aegis_tmtc_shm)) != 0))
+    if (shm_fd < 0)
     {
         (void)fprintf(stderr, "[AEGIS-TMTC] Failed to initialize SHM '%s'\n", shm_name);
-        if (shm_fd >= 0)
-            (void)close(shm_fd);
-        if (owns_shm != 0)
-            (void)shm_unlink(shm_name);
         return (1);
+    }
+    if (owns_shm != 0)
+    {
+        if (ftruncate(shm_fd, (off_t)sizeof(t_aegis_tmtc_shm)) != 0)
+        {
+            (void)fprintf(stderr, "[AEGIS-TMTC] Failed to size SHM '%s'\n", shm_name);
+            (void)close(shm_fd);
+            (void)shm_unlink(shm_name);
+            return (1);
+        }
+    }
+    else
+    {
+        struct stat st;
+        if (fstat(shm_fd, &st) != 0 || st.st_size < (off_t)sizeof(t_aegis_tmtc_shm))
+        {
+            (void)fprintf(stderr, "[AEGIS-TMTC] Invalid existing SHM size for '%s'\n", shm_name);
+            (void)close(shm_fd);
+            return (1);
+        }
     }
 
     shm_ptr = (t_aegis_tmtc_shm *)mmap(
@@ -119,7 +142,10 @@ int main(int argc, char **argv)
         return (1);
     }
     if (owns_shm != 0)
+    {
         (void)memset(shm_ptr, 0, sizeof(t_aegis_tmtc_shm));
+        aegis_shm_mark_ready(shm_ptr);
+    }
 
     listen_fd = aegis_tmtc_server_open_tcp(port, &port);
     epoll_fd = epoll_create1(0);
@@ -138,7 +164,15 @@ int main(int argc, char **argv)
     (void)memset(&ev, 0, sizeof(ev));
     ev.events = EPOLLIN;
     ev.data.fd = listen_fd;
-    (void)epoll_ctl(epoll_fd, EPOLL_CTL_ADD, listen_fd, &ev);
+    if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, listen_fd, &ev) != 0)
+    {
+        (void)close(epoll_fd);
+        (void)close(listen_fd);
+        (void)munmap(shm_ptr, sizeof(t_aegis_tmtc_shm));
+        if (owns_shm != 0)
+            (void)shm_unlink(shm_name);
+        return (1);
+    }
 
     (void)memset(rx_slots, 0, sizeof(rx_slots));
     for (i = 0U; i < AEGIS_TMTC_MAX_CLIENTS; ++i)
@@ -156,17 +190,21 @@ int main(int argc, char **argv)
 
     while (g_tmtc_stop == 0)
     {
-        (void)aegis_tmtc_epoll_poll_ex(epoll_fd,
-                                       listen_fd,
-                                       client_fds,
-                                       rx_slots,
-                                       AEGIS_TMTC_MAX_CLIENTS,
-                                       shm_ptr,
-                                       &seq_counter,
-                                       &tc_count,
-                                       &last_tc,
-                                       &crc_errors,
-                                       50);
+        if (aegis_tmtc_epoll_poll_ex(epoll_fd,
+                                     listen_fd,
+                                     client_fds,
+                                     rx_slots,
+                                     AEGIS_TMTC_MAX_CLIENTS,
+                                     shm_ptr,
+                                     &seq_counter,
+                                     &tc_count,
+                                     &last_tc,
+                                     &crc_errors,
+                                     50)
+            != 0)
+        {
+            break;
+        }
     }
 
     for (i = 0U; i < AEGIS_TMTC_MAX_CLIENTS; ++i)

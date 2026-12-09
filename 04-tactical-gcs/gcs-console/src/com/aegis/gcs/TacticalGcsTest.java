@@ -134,10 +134,16 @@ public final class TacticalGcsTest {
             int port = server.getLocalPort();
             Thread simDaemon = Thread.ofVirtual().start(() -> {
                 try (Socket client = server.accept();
-                        DataInputStream in = new DataInputStream(client.getInputStream())) {
+                        DataInputStream in = new DataInputStream(client.getInputStream());
+                        OutputStream out = client.getOutputStream()) {
                     byte[] tcRaw = new byte[Crc32cCodec.PACKET_SIZE];
                     in.readFully(tcRaw);
-                    receivedReset.set(Crc32cCodec.decodeAndVerify(tcRaw));
+                    TelemetryFrameDto req = Crc32cCodec.decodeAndVerify(tcRaw);
+                    receivedReset.set(req);
+                    TelemetryFrameDto ack = new TelemetryFrameDto(
+                            TelemetryFrameDto.MSG_TM_ACK, req.seq(), 0L, 0, (short) 0, 0, 0, 100L, 0);
+                    out.write(Crc32cCodec.encode(ack));
+                    out.flush();
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }
@@ -159,6 +165,84 @@ public final class TacticalGcsTest {
         }
     }
 
+    private static void verifyResilienceAndCliValidation() throws IOException {
+        TelemetryFrameDto initDto = new TelemetryFrameDto(
+                TelemetryFrameDto.MSG_TM_TELEMETRY,
+                1L,
+                420000L,
+                0,
+                (short) 250,
+                0,
+                0,
+                1L,
+                0,
+                TelemetryFrameDto.GW_MODE_INIT);
+        if (initDto.hasActiveHazard()) {
+            throw new AssertionError("GW_MODE_INIT with open contactor must not fabricate hazard");
+        }
+
+        // Verify corrupted TM frame is discarded without crashing ingestSession (SRS-GCS-001)
+        Path dbPath = Path.of("build", "aegis_gcs_resilience_test.db");
+        Path schemaPath = Path.of("04-tactical-gcs", "gcs-console", "sql", "schema.sql");
+        Files.deleteIfExists(dbPath);
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
+                TelemetryAuditDao dao = new SqliteCliAuditDao(dbPath, schemaPath);
+                GcsTelemetryService service = new GcsTelemetryService(dao)) {
+            dao.initializeSchema();
+            int port = server.getLocalPort();
+            Thread sim = Thread.ofVirtual().start(() -> {
+                try (Socket client = server.accept();
+                        OutputStream out = client.getOutputStream()) {
+                    byte[] bad = Crc32cCodec.encode(new TelemetryFrameDto(
+                            TelemetryFrameDto.MSG_TM_TELEMETRY, 1L, 417750L, 50000, (short) 250, 2, 0, 10L, 0));
+                    bad[12] ^= 0x01;
+                    byte[] goodOc = Crc32cCodec.encode(new TelemetryFrameDto(
+                            TelemetryFrameDto.MSG_TM_TELEMETRY, 2L, 416000L, 300000, (short) 260, 2, 0x02, 20L, 0));
+                    out.write(bad);
+                    out.write(goodOc);
+                    out.flush();
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+
+            int ingested = service.ingestSession("127.0.0.1", port, 1);
+            sim.join();
+            if (ingested != 1 || dao.countTelemetryFrames() != 1L) {
+                throw new AssertionError("Expected 1 valid frame ingested after CRC discard");
+            }
+            List<String> dtcs = dao.listDtcEvents();
+            if (dtcs.size() != 1 || !dtcs.get(0).contains("DTC-0x201")) {
+                throw new AssertionError("Expected DTC-0x201 persisted, got " + dtcs);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Test interrupted", e);
+        } finally {
+            Files.deleteIfExists(dbPath);
+        }
+
+        // Verify strict TacticalGcsApp CLI validation
+        boolean badPortCaught = false;
+        try {
+            TacticalGcsApp.parseArgs(new String[] {"--port", "70000"});
+        } catch (IllegalArgumentException expected) {
+            badPortCaught = true;
+        }
+        if (!badPortCaught) {
+            throw new AssertionError("Expected out-of-range port rejection");
+        }
+        boolean unknownFlagCaught = false;
+        try {
+            TacticalGcsApp.parseArgs(new String[] {"--bogus"});
+        } catch (IllegalArgumentException expected) {
+            unknownFlagCaught = true;
+        }
+        if (!unknownFlagCaught) {
+            throw new AssertionError("Expected unknown flag rejection");
+        }
+    }
+
     /**
      * Runs all Java 21 Tactical GCS verification checks.
      *
@@ -169,6 +253,7 @@ public final class TacticalGcsTest {
         verifyCrc32cAndFraming();
         verifyEndToEndGcsAndSqlitePersistence();
         verifyHumsDtcPersistenceAndTcReset();
+        verifyResilienceAndCliValidation();
         System.out.println("[PASS] Java 21 Tactical GCS (DAO/DTO, CRC-32C, ExecutorService & SQLite) verified.");
     }
 }

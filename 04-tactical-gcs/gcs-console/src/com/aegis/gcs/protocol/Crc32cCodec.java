@@ -3,6 +3,7 @@ package com.aegis.gcs.protocol;
 import com.aegis.gcs.dto.TelemetryFrameDto;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Objects;
 
 /**
  * Binary 32-byte TM/TC codec and Castagnoli CRC-32C verifier matching {@code aegis_tmtc.h}.
@@ -52,11 +53,13 @@ public final class Crc32cCodec {
      * @return 32-byte wire frame with appended CRC-32C
      */
     public static byte[] encode(TelemetryFrameDto dto) {
+        Objects.requireNonNull(dto, "TelemetryFrameDto must not be null");
         ByteBuffer buf = ByteBuffer.allocate(PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN);
         buf.putInt(MAGIC);
         buf.put(VERSION);
         buf.put((byte) dto.msgType());
-        buf.putShort((short) 0);
+        buf.put((byte) dto.gwMode());
+        buf.put((byte) 0);
         buf.putInt((int) dto.seq());
         buf.putInt((int) dto.packVoltageMv());
         buf.putInt(dto.packCurrentMa());
@@ -78,6 +81,9 @@ public final class Crc32cCodec {
      * @return verified {@link TelemetryFrameDto}
      * @throws IllegalArgumentException if framing or CRC-32C validation fails
      */
+    // @req SRS-GCS-001
+    // @fault DTC-0x401
+    // @hazard MIL-882E-CAT-III
     public static TelemetryFrameDto decodeAndVerify(byte[] raw) {
         if (raw == null || raw.length != PACKET_SIZE) {
             throw new IllegalArgumentException("Invalid TM/TC packet length");
@@ -85,8 +91,12 @@ public final class Crc32cCodec {
         ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         int magic = buf.getInt(0);
         byte version = buf.get(4);
-        if (magic != MAGIC || version != VERSION) {
-            throw new IllegalArgumentException("Invalid TM/TC magic or version");
+        int msgType = buf.get(5) & 0xFF;
+        if (magic != MAGIC
+                || version != VERSION
+                || msgType < TelemetryFrameDto.MSG_TM_TELEMETRY
+                || msgType > TelemetryFrameDto.MSG_TM_ACK) {
+            throw new IllegalArgumentException("Invalid TM/TC magic, version, or msg_type");
         }
         int expectedCrc = crc32c(raw, PACKET_SIZE - 4);
         int actualCrc = buf.getInt(28);
@@ -95,7 +105,7 @@ public final class Crc32cCodec {
                     String.format("CRC-32C mismatch: expected=0x%08X actual=0x%08X", expectedCrc, actualCrc));
         }
 
-        int msgType = buf.get(5) & 0xFF;
+        int gwMode = buf.get(6) & 0xFF;
         long seq = Integer.toUnsignedLong(buf.getInt(8));
         long voltageMv = Integer.toUnsignedLong(buf.getInt(12));
         int currentMa = buf.getInt(16);
@@ -105,6 +115,6 @@ public final class Crc32cCodec {
         long timestampMs = Integer.toUnsignedLong(buf.getInt(24));
 
         return new TelemetryFrameDto(
-                msgType, seq, voltageMv, currentMa, tempDc, contactor, faultMask, timestampMs, actualCrc);
+                msgType, seq, voltageMv, currentMa, tempDc, contactor, faultMask, timestampMs, actualCrc, gwMode);
     }
 }

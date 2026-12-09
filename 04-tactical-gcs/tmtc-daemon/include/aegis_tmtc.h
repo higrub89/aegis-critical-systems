@@ -17,12 +17,13 @@
 extern "C" {
 #endif
 
-#define AEGIS_TMTC_MAGIC        0xAE615001U
-#define AEGIS_TMTC_VERSION      1U
-#define AEGIS_TMTC_PKT_SIZE     32U
-#define AEGIS_TMTC_MAX_CLIENTS  16U
-#define AEGIS_DTC_TMTC_CRC      0x0401U
-#define AEGIS_DTC_TMTC_SHM_FAIL 0x0402U
+#define AEGIS_TMTC_MAGIC                0xAE615001U
+#define AEGIS_TMTC_VERSION              1U
+#define AEGIS_TMTC_PKT_SIZE             32U
+#define AEGIS_TMTC_MAX_CLIENTS          16U
+#define AEGIS_TMTC_MAX_RX_PKTS_PER_POLL 16U
+#define AEGIS_DTC_TMTC_CRC              0x0401U
+#define AEGIS_DTC_TMTC_SHM_FAIL         0x0402U
 
 typedef enum e_aegis_tmtc_msg_type
 {
@@ -37,7 +38,8 @@ typedef struct s_aegis_tmtc_packet
     uint32_t               magic;
     uint8_t                version;
     uint8_t                msg_type;
-    uint16_t               reserved;
+    uint8_t                gw_mode;
+    uint8_t                reserved;
     uint32_t               seq;
     t_aegis_telemetry_data telemetry;
     uint32_t               timestamp_ms;
@@ -54,6 +56,12 @@ typedef struct s_aegis_tmtc_rx_slot
 } t_aegis_tmtc_rx_slot;
 
 uint32_t aegis_crc32c(const void *data, size_t len);
+int      aegis_tmtc_encode_ex(uint8_t                       out_buf[AEGIS_TMTC_PKT_SIZE],
+                              uint8_t                       msg_type,
+                              uint8_t                       gw_mode,
+                              uint32_t                      seq,
+                              uint32_t                      timestamp_ms,
+                              const t_aegis_telemetry_data *tel);
 int      aegis_tmtc_encode(uint8_t                       out_buf[AEGIS_TMTC_PKT_SIZE],
                            uint8_t                       msg_type,
                            uint32_t                      seq,

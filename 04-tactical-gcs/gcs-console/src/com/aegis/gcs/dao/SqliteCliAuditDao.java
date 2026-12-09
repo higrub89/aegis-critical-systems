@@ -11,6 +11,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -31,7 +34,13 @@ public final class SqliteCliAuditDao implements TelemetryAuditDao {
      * @param schemaPath SQL DDL schema file path
      */
     public SqliteCliAuditDao(Path dbPath, Path schemaPath) {
-        this.dbPath = dbPath;
+        Objects.requireNonNull(dbPath, "dbPath must not be null");
+        Objects.requireNonNull(schemaPath, "schemaPath must not be null");
+        Path normalized = dbPath.toAbsolutePath().normalize();
+        if (!normalized.toString().startsWith("/")) {
+            throw new IllegalArgumentException("dbPath must resolve to an absolute POSIX path");
+        }
+        this.dbPath = normalized;
         this.schemaPath = schemaPath;
     }
 
@@ -45,12 +54,16 @@ public final class SqliteCliAuditDao implements TelemetryAuditDao {
         executeSql(ddl);
     }
 
+    // @req SRS-GCS-003
+    // @fault DTC-0x403
+    // @hazard MIL-882E-CAT-III
     @Override
     public synchronized void saveFrameAndAudit(TelemetryFrameDto frame) throws IOException {
+        Objects.requireNonNull(frame, "frame must not be null");
         String crcHex = String.format("%08X", frame.crc32c());
         validateToken(crcHex);
 
-        StringBuilder sql = new StringBuilder(512);
+        StringBuilder sql = new StringBuilder(640);
         sql.append("BEGIN IMMEDIATE;\n");
         sql.append(".parameter init\n");
         sql.append(".parameter set :seq ").append(frame.seq()).append('\n');
@@ -72,14 +85,18 @@ public final class SqliteCliAuditDao implements TelemetryAuditDao {
             List<String> dtcCodes = resolveDtcCodes(frame);
             String severity = (frame.contactorState() == 0) ? "MIL-882E-CAT-I" : "MIL-882E-CAT-II";
             validateToken(severity);
+            sql.append("CREATE TEMP TABLE IF NOT EXISTS _aegis_last_tel (id INTEGER);\n");
+            sql.append("DELETE FROM _aegis_last_tel;\n");
+            sql.append("INSERT INTO _aegis_last_tel (id) VALUES (last_insert_rowid());\n");
             sql.append(".parameter set :sev \"'").append(severity).append("'\"\n");
             for (String dtcCode : dtcCodes) {
                 validateToken(dtcCode);
                 sql.append(".parameter set :dtc \"'").append(dtcCode).append("'\"\n");
                 sql.append(
                         "INSERT INTO dtc_events "
-                                + "(telemetry_seq, dtc_code, severity, fault_mask, contactor_state) "
-                                + "VALUES (:seq, :dtc, :sev, :fmask, :cont);\n");
+                                + "(telemetry_id, telemetry_seq, dtc_code, severity, fault_mask, contactor_state) "
+                                + "VALUES ((SELECT id FROM _aegis_last_tel LIMIT 1), "
+                                + ":seq, :dtc, :sev, :fmask, :cont);\n");
             }
         }
 
@@ -119,8 +136,8 @@ public final class SqliteCliAuditDao implements TelemetryAuditDao {
         if ((frame.faultMask() & 0x04) != 0) {
             codes.add("DTC-0x302");
         }
-        if (codes.isEmpty()) {
-            codes.add((frame.contactorState() == 0) ? "DTC-0x104" : "DTC-0x401");
+        if (codes.isEmpty() && frame.gwMode() == TelemetryFrameDto.GW_MODE_SAFE_STATE) {
+            codes.add("DTC-0x104");
         }
         return codes;
     }
@@ -137,40 +154,56 @@ public final class SqliteCliAuditDao implements TelemetryAuditDao {
         Process proc = pb.start();
 
         List<String> outputLines = new ArrayList<>();
-        String errorOutput;
+        AtomicReference<String> stderrRef = new AtomicReference<>("");
 
-        try (BufferedWriter writer = new BufferedWriter(
-                new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8))) {
-            writer.write(sqlScript);
-            writer.flush();
-        }
-
-        try (BufferedReader stdout = new BufferedReader(
-                        new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
-                BufferedReader stderr = new BufferedReader(
+        try {
+            Thread errDrainer = Thread.ofVirtual().start(() -> {
+                StringBuilder errBuf = new StringBuilder();
+                try (BufferedReader stderr = new BufferedReader(
                         new InputStreamReader(proc.getErrorStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = stdout.readLine()) != null) {
-                if (!line.isEmpty()) {
-                    outputLines.add(line);
+                    String line;
+                    while ((line = stderr.readLine()) != null) {
+                        errBuf.append(line).append('\n');
+                    }
+                } catch (IOException ignored) {
+                    // Best-effort stderr drain before process teardown
+                }
+                stderrRef.set(errBuf.toString());
+            });
+
+            try (BufferedWriter writer = new BufferedWriter(
+                    new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8))) {
+                writer.write(".timeout 5000\nPRAGMA foreign_keys = ON;\n");
+                writer.write(sqlScript);
+                writer.flush();
+            }
+
+            try (BufferedReader stdout = new BufferedReader(
+                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = stdout.readLine()) != null) {
+                    if (!line.isEmpty()) {
+                        outputLines.add(line);
+                    }
                 }
             }
 
-            StringBuilder errBuf = new StringBuilder();
-            while ((line = stderr.readLine()) != null) {
-                errBuf.append(line).append('\n');
+            errDrainer.join(5000);
+            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                proc.destroyForcibly();
+                throw new IOException("sqlite3 timed out after 5s");
             }
-            errorOutput = errBuf.toString();
-        }
-
-        try {
-            int exitCode = proc.waitFor();
+            int exitCode = proc.exitValue();
             if (exitCode != 0) {
-                throw new IOException("sqlite3 exited with code " + exitCode + ": " + errorOutput);
+                throw new IOException("sqlite3 exited with code " + exitCode + ": " + stderrRef.get());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted waiting for sqlite3", e);
+        } finally {
+            if (proc.isAlive()) {
+                proc.destroyForcibly();
+            }
         }
 
         return outputLines;

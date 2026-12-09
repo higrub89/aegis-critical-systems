@@ -51,11 +51,12 @@ static int set_nonblocking(int fd)
     return (fcntl(fd, F_SETFL, flags | O_NONBLOCK));
 }
 
-int aegis_tmtc_encode(uint8_t                       out_buf[AEGIS_TMTC_PKT_SIZE],
-                      uint8_t                       msg_type,
-                      uint32_t                      seq,
-                      uint32_t                      timestamp_ms,
-                      const t_aegis_telemetry_data *tel)
+int aegis_tmtc_encode_ex(uint8_t                       out_buf[AEGIS_TMTC_PKT_SIZE],
+                         uint8_t                       msg_type,
+                         uint8_t                       gw_mode,
+                         uint32_t                      seq,
+                         uint32_t                      timestamp_ms,
+                         const t_aegis_telemetry_data *tel)
 {
     uint32_t crc;
 
@@ -66,7 +67,8 @@ int aegis_tmtc_encode(uint8_t                       out_buf[AEGIS_TMTC_PKT_SIZE]
     write_u32_le(&out_buf[0], AEGIS_TMTC_MAGIC);
     out_buf[4] = AEGIS_TMTC_VERSION;
     out_buf[5] = msg_type;
-    write_u16_le(&out_buf[6], 0U);
+    out_buf[6] = gw_mode;
+    out_buf[7] = 0U;
     write_u32_le(&out_buf[8], seq);
     write_u32_le(&out_buf[12], tel->pack_voltage_mv);
     write_u32_le(&out_buf[16], (uint32_t)tel->pack_current_ma);
@@ -80,6 +82,15 @@ int aegis_tmtc_encode(uint8_t                       out_buf[AEGIS_TMTC_PKT_SIZE]
     return (0);
 }
 
+int aegis_tmtc_encode(uint8_t                       out_buf[AEGIS_TMTC_PKT_SIZE],
+                      uint8_t                       msg_type,
+                      uint32_t                      seq,
+                      uint32_t                      timestamp_ms,
+                      const t_aegis_telemetry_data *tel)
+{
+    return (aegis_tmtc_encode_ex(out_buf, msg_type, 0U, seq, timestamp_ms, tel));
+}
+
 int aegis_tmtc_decode_verify(const uint8_t        in_buf[AEGIS_TMTC_PKT_SIZE],
                              t_aegis_tmtc_packet *out_pkt)
 {
@@ -91,7 +102,8 @@ int aegis_tmtc_decode_verify(const uint8_t        in_buf[AEGIS_TMTC_PKT_SIZE],
         return (EINVAL);
 
     magic = read_u32_le(&in_buf[0]);
-    if (magic != AEGIS_TMTC_MAGIC || in_buf[4] != AEGIS_TMTC_VERSION)
+    if (magic != AEGIS_TMTC_MAGIC || in_buf[4] != AEGIS_TMTC_VERSION
+        || in_buf[5] < (uint8_t)AEGIS_MSG_TM_TELEMETRY || in_buf[5] > (uint8_t)AEGIS_MSG_TM_ACK)
         return (EPROTO);
 
     expected_crc = aegis_crc32c(in_buf, AEGIS_TMTC_PKT_SIZE - 4U);
@@ -102,7 +114,8 @@ int aegis_tmtc_decode_verify(const uint8_t        in_buf[AEGIS_TMTC_PKT_SIZE],
     out_pkt->magic = magic;
     out_pkt->version = in_buf[4];
     out_pkt->msg_type = in_buf[5];
-    out_pkt->reserved = read_u16_le(&in_buf[6]);
+    out_pkt->gw_mode = in_buf[6];
+    out_pkt->reserved = in_buf[7];
     out_pkt->seq = read_u32_le(&in_buf[8]);
     out_pkt->telemetry.pack_voltage_mv = read_u32_le(&in_buf[12]);
     out_pkt->telemetry.pack_current_ma = (int32_t)read_u32_le(&in_buf[16]);
@@ -319,7 +332,11 @@ static void process_client_rx(int                   epoll_fd,
         return;
     }
 
-    for (;;)
+    uint32_t rx_reads = 0U;
+    uint32_t rx_pkts = 0U;
+
+    while (rx_pkts < AEGIS_TMTC_MAX_RX_PKTS_PER_POLL
+           && rx_reads < (AEGIS_TMTC_MAX_RX_PKTS_PER_POLL * 2U))
     {
         size_t  need = AEGIS_TMTC_PKT_SIZE - rx_slots[slot_idx].len;
         ssize_t nread = recv(fd, rx_slots[slot_idx].buf + rx_slots[slot_idx].len, need, 0);
@@ -339,15 +356,23 @@ static void process_client_rx(int                   epoll_fd,
             return;
         }
 
+        rx_reads += 1U;
         rx_slots[slot_idx].len += (size_t)nread;
         if (rx_slots[slot_idx].len == AEGIS_TMTC_PKT_SIZE)
         {
             t_aegis_tmtc_packet tc_pkt;
             int                 dec_rc;
 
+            rx_pkts += 1U;
             dec_rc = aegis_tmtc_decode_verify(rx_slots[slot_idx].buf, &tc_pkt);
-            if (dec_rc == 0)
+            if (dec_rc == 0
+                && (tc_pkt.msg_type == (uint8_t)AEGIS_MSG_TC_SAFE_STATE
+                    || tc_pkt.msg_type == (uint8_t)AEGIS_MSG_TC_RESET))
             {
+                t_aegis_telemetry_data zero_tel;
+                uint8_t                ack_buf[AEGIS_TMTC_PKT_SIZE];
+                uint16_t               gw_mode_cur = 0U;
+
                 if (out_tc_received != NULL)
                     *out_tc_received += 1U;
                 if (out_last_tc_type != NULL)
@@ -356,12 +381,23 @@ static void process_client_rx(int                   epoll_fd,
                 {
                     __atomic_store_n(&shm->tc_safe_state_req, 1U, __ATOMIC_RELEASE);
                 }
-                else if (tc_pkt.msg_type == (uint8_t)AEGIS_MSG_TC_RESET)
+                else
                 {
-                    /* Order matters: publish reset++ before clearing latches */
+                    /* Order matters: publish reset++ before clearing safe latch */
                     (void)__atomic_fetch_add(&shm->tc_reset_req, 1U, __ATOMIC_RELEASE);
                     __atomic_store_n(&shm->tc_safe_state_req, 0U, __ATOMIC_RELEASE);
-                    __atomic_store_n(&shm->hums_last_dtc, 0U, __ATOMIC_RELEASE);
+                }
+                (void)memset(&zero_tel, 0, sizeof(zero_tel));
+                gw_mode_cur = __atomic_load_n(&shm->gw_mode, __ATOMIC_ACQUIRE);
+                if (aegis_tmtc_encode_ex(ack_buf,
+                                         (uint8_t)AEGIS_MSG_TM_ACK,
+                                         (uint8_t)gw_mode_cur,
+                                         tc_pkt.seq,
+                                         tc_pkt.timestamp_ms,
+                                         &zero_tel)
+                    == 0)
+                {
+                    (void)send_packet_nonblock(fd, ack_buf, AEGIS_TMTC_PKT_SIZE);
                 }
                 rx_slots[slot_idx].len = 0U;
             }
@@ -386,6 +422,11 @@ static void process_client_rx(int                   epoll_fd,
     }
 }
 
+/*
+ * @req SRS-GCS-002
+ * @fault DTC-0x402
+ * @hazard MIL-882E-CAT-III
+ */
 int aegis_tmtc_epoll_poll_ex(int                   epoll_fd,
                              int                   listen_fd,
                              int                  *client_fds,
@@ -463,27 +504,39 @@ int aegis_tmtc_epoll_poll_ex(int                   epoll_fd,
     /* Read tear-free SHM snapshot via seqlock and broadcast to connected GCS clients */
     (void)memset(&tel_snap, 0, sizeof(tel_snap));
     ts_snap = 0ULL;
-    if (aegis_shm_read_snapshot(shm, &tel_snap, NULL, NULL, &ts_snap) != 0)
-        return (0);
-    if (__atomic_load_n(&shm->hums_last_dtc, __ATOMIC_ACQUIRE) == 0x0302U)
-        tel_snap.fault_mask = (uint8_t)(tel_snap.fault_mask | (uint8_t)AEGIS_FAULT_BIT_HUMS_ANOMALY);
-
-    *seq_counter += 1U;
-    if (aegis_tmtc_encode(pkt_buf,
-                          (uint8_t)AEGIS_MSG_TM_TELEMETRY,
-                          *seq_counter,
-                          (uint32_t)(ts_snap / 1000000ULL),
-                          &tel_snap)
-        == 0)
     {
-        for (c_idx = 0U; c_idx < max_clients; ++c_idx)
+        uint16_t gw_mode_snap = 0U;
+        uint16_t hums_dtc = 0U;
+        uint32_t hums_epoch = 0U;
+        uint32_t cur_reset = __atomic_load_n(&shm->tc_reset_req, __ATOMIC_ACQUIRE);
+
+        if (aegis_shm_read_snapshot(shm, &tel_snap, &gw_mode_snap, NULL, &ts_snap) != 0)
+            return (0);
+        if (aegis_shm_read_hums_snapshot(shm, &hums_dtc, &hums_epoch, NULL, NULL, NULL) == 0
+            && hums_dtc == 0x0302U && hums_epoch == cur_reset)
         {
-            if (client_fds[c_idx] >= 0)
+            tel_snap.fault_mask =
+                (uint8_t)(tel_snap.fault_mask | (uint8_t)AEGIS_FAULT_BIT_HUMS_ANOMALY);
+        }
+
+        *seq_counter += 1U;
+        if (aegis_tmtc_encode_ex(pkt_buf,
+                                 (uint8_t)AEGIS_MSG_TM_TELEMETRY,
+                                 (uint8_t)gw_mode_snap,
+                                 *seq_counter,
+                                 (uint32_t)(ts_snap / 1000000ULL),
+                                 &tel_snap)
+            == 0)
+        {
+            for (c_idx = 0U; c_idx < max_clients; ++c_idx)
             {
-                if (send_packet_nonblock(client_fds[c_idx], pkt_buf, AEGIS_TMTC_PKT_SIZE) != 0)
+                if (client_fds[c_idx] >= 0)
                 {
-                    remove_client_slot(
-                        epoll_fd, client_fds[c_idx], client_fds, rx_slots, max_clients);
+                    if (send_packet_nonblock(client_fds[c_idx], pkt_buf, AEGIS_TMTC_PKT_SIZE) != 0)
+                    {
+                        remove_client_slot(
+                            epoll_fd, client_fds[c_idx], client_fds, rx_slots, max_clients);
+                    }
                 }
             }
         }
@@ -492,11 +545,6 @@ int aegis_tmtc_epoll_poll_ex(int                   epoll_fd,
     return (0);
 }
 
-/*
- * @req SRS-GCS-002
- * @fault DTC-0x402
- * @hazard MIL-882E-CAT-III
- */
 int aegis_tmtc_epoll_poll_once(int               epoll_fd,
                                int               listen_fd,
                                int              *client_fds,

@@ -3,6 +3,7 @@
 
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS telemetry_audit (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -20,6 +21,7 @@ CREATE TABLE IF NOT EXISTS telemetry_audit (
 
 CREATE TABLE IF NOT EXISTS dtc_events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    telemetry_id    INTEGER REFERENCES telemetry_audit(id) ON DELETE CASCADE,
     telemetry_seq   INTEGER NOT NULL,
     dtc_code        TEXT    NOT NULL,
     severity        TEXT    NOT NULL,
@@ -29,4 +31,5 @@ CREATE TABLE IF NOT EXISTS dtc_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_seq ON telemetry_audit(seq);
+CREATE INDEX IF NOT EXISTS idx_dtc_telemetry_id ON dtc_events(telemetry_id);
 CREATE INDEX IF NOT EXISTS idx_dtc_code ON dtc_events(dtc_code);
